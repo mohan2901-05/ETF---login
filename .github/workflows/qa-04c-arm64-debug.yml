@@ -75,16 +75,30 @@ jobs:
           # Flutter supplies the launcher for the checked-in Gradle wrapper configuration.
           export GRADLE_USER_HOME="$RUNNER_TEMP/be05-gradle"
           mkdir -p "$GRADLE_USER_HOME/init.d"
-          # Resolve Flutter's pinned Kotlin artifacts from Central when the plugin portal omits them.
+          # The runner may be rate-limited by Maven Central. Use its Google-hosted mirror.
           cat > "$GRADLE_USER_HOME/init.d/flutter-kotlin.init.gradle" <<'GRADLE'
+          def central = 'https://repo.maven.apache.org/maven2'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def mirrorCentral = { repository ->
+              if (repository instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository &&
+                      repository.url.toString().replaceAll('/+$', '') == central) {
+                  repository.url = URI.create(mirror)
+              }
+          }
           gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories.all(mirrorCentral)
+              settings.dependencyResolutionManagement.repositories.all(mirrorCentral)
               def flutterGradle = new File(System.getenv('RUNNER_TEMP'), 'flutter/packages/flutter_tools/gradle')
               if (settings.settingsDir.canonicalFile == flutterGradle.canonicalFile) {
                   settings.pluginManagement.repositories {
-                      mavenCentral { content { includeGroup('org.jetbrains.kotlin') } }
+                      maven { url = URI.create(mirror) }
                       gradlePluginPortal()
                   }
               }
+          }
+          gradle.beforeProject { project ->
+              project.repositories.all(mirrorCentral)
+              project.buildscript.repositories.all(mirrorCentral)
           }
           GRADLE
           test ! -e build/app/outputs/flutter-apk/app-debug.apk

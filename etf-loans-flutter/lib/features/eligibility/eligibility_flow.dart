@@ -95,7 +95,8 @@ class _EligibilityFlowState extends State<EligibilityFlow> {
         16,
         (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
       ).join();
-      _assessment = _check(key);
+      // The service can fail before FutureBuilder subscribes on the next frame.
+      _assessment = _check(key)..ignore();
     });
   }
 

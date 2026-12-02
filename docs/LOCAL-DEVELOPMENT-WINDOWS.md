@@ -51,7 +51,7 @@ The workspace also supplies VS Code-format tasks under `.vscode/tasks.json`. Use
 
 ## Android APK build and device setup
 
-Use GitHub Actions on Ubuntu as the preferred APK build workflow. **QA-04C ARM64 debug APK** runs when a push to `feature/borrower-flutter-app` changes `.github/workflows/qa-04c-arm64-debug.yml`. Open the successful run for the intended commit and download the `ETF-Loans-BE04-arm64-debug` artifact. It contains `ETF-Loans-BE04.apk` and its SHA-256 file. [Workflow](../.github/workflows/qa-04c-arm64-debug.yml) · [Accepted run](https://github.com/mohan2901-05/ETF---login/actions/runs/45992861254)
+Use GitHub Actions on Ubuntu for APK builds. The **QA-04C ARM64 debug APK** workflow supports manual dispatch and the existing workflow-file push trigger. New BE-05 runs publish `ETF-Loans-BE05-arm64-debug` with the APK and SHA-256 file. QA-04 uses the archived BE-04 artifact. [Workflow](../.github/workflows/qa-04c-arm64-debug.yml) · [Accepted BE-04 run](https://github.com/mohan2901-05/ETF---login/actions/runs/45992861254)
 
 The workflow uses the committed lockfile and pins Flutter 3.50.1, Temurin 17.0.19+10, AGP 9.1.1, Gradle 9.3.1, and NDK 28.2.13676358. It opts in to ARM64 filtering for the app and JNI modules and builds the normal borrower entry point with `API_BASE_URL=http://127.0.0.1:8080`. Its debug manifest enables HTTP to that loopback address.
 
@@ -63,7 +63,7 @@ adb -s 2786684b reverse tcp:8080 tcp:8080
 adb -s 2786684b reverse --list
 ```
 
-The device connects to its own `127.0.0.1:8080`, and ADB forwards that traffic over USB to the Windows backend. After extracting the artifact, compare `Get-FileHash -Algorithm SHA256 .\ETF-Loans-BE04.apk` with the supplied checksum. From the extraction directory, transfer it with `adb -s 2786684b push .\ETF-Loans-BE04.apk /sdcard/Download/ETF-Loans-BE04.apk` and open it from Downloads for manual installation.
+The device connects to its own `127.0.0.1:8080`. For BE-05 acceptance, start QA-05A and point the device at its backend with `adb -s 2786684b reverse tcp:8080 tcp:8085`. After extracting the intended artifact, compare its SHA-256 with the supplied checksum. Transfer the current BE-05 APK with `adb -s 2786684b push .\ETF-Loans-BE05.apk /sdcard/Download/ETF-Loans-BE05.apk` and open it from Downloads.
 
 APK updates require the installed app and the replacement to use the same signing certificate. CI and Windows debug keystores can produce different certificates for the same app ID, which triggers an Android signing conflict. Use a build signed with the installed certificate to preserve app data during an upgrade. A fresh installation after removing the old app clears its local data and session. Consistent development signing across CI and Windows remains pending.
 
@@ -73,7 +73,7 @@ Windows APK attempts reached Flutter child-process launch failures, JNI CMake/Ni
 
 Use the isolated development database provisioned through V5 for BE-04. Its Flyway history records V1 and V2 as a V2 baseline, followed by V3, V4 and V5. Keep the existing provisioned database across daily starts.
 
-For an existing `etf_loans_device` database provisioned without Flyway history, first verify that it is on loopback and that its authentication schema matches V1 and V2. As the migration owner, run Flyway `baseline` with `baselineVersion=2`, then run `migrate` and `validate` with both locations. This records the existing schema without rerunning the authentication migrations.
+The original V5 provisioning procedure established a V2 baseline on the loopback demo database and targeted V5 with both Flyway locations. Use `qa05a.ps1 -Action Setup` for a fresh V6 acceptance database.
 
 The isolated runtime role needs `SELECT`, `INSERT`, and `UPDATE` on `public.borrower_profiles`. Have the migration owner apply those table-level grants after approval.
 
@@ -109,11 +109,45 @@ BE-03C verification passed nine input pairs against the device PostgreSQL backen
 
 Run `verify-phase02-backend.ps1` with the installed Maven command. Its PostgreSQL run exercises the V4-to-V5 upgrade, quote options, ownership, pricing, affordability, concurrent retries, expiry and financial revision changes. Its H2 run skips PostgreSQL-only tests.
 
-After those checks pass, apply V5 as migration owner on loopback `etf_loans_device` using both existing Flyway locations. Validate Flyway history and grant the existing device runtime role `SELECT, INSERT` on `public.loan_quotations`. Start with `start-local-dev.ps1 -SkipPhone` and use the daily Chrome workflow on port 7360.
+The accepted V5 demo uses `start-local-dev.ps1 -SkipPhone` and the daily Chrome workflow on port 7360. Use the separate QA-05A cluster for V6 acceptance.
 
 With the synthetic ₹42,000 income and ₹1,000 EMI fixture, complete eligibility and choose ₹10,000 for six months. Check that review shows ₹1,200 interest, ₹11,200 repayment, five payments of ₹1,866 and a final payment of ₹1,870. Open the schedule, then return to selection and confirm the term stays selected. Save changed finances in a second tab and verify the prior quote shows a stale notice when reopened or on tab resume. The agreement, Key Facts Statement and final acceptance remain gated.
 
 For Flutter regressions, run `flutter test --no-pub --concurrency=1 test/api_loan_quote_service_test.dart test/phase05_loan_application_test.dart` from `etf-loans-flutter`.
+
+## QA-05A isolated BE-05 acceptance
+
+QA-05A uses workspace PostgreSQL on loopback port `55435`, Java on `8085`, and a web bundle and API proxy on `7365`. The database is named `etf_loans_device` inside the separate cluster to satisfy the local profile guard. The cluster uses DPAPI-protected credentials and separate owner and runtime logins.
+
+For a fresh workspace, package the backend copy and provision V6 from the repository root with JDK 17 and Maven on PATH.
+
+```powershell
+$qaBackend = New-Item -ItemType Directory -Force .local-dev/qa05a/backend
+Copy-Item etf-loans-backend/pom.xml $qaBackend.FullName
+Copy-Item etf-loans-backend/src $qaBackend.FullName -Recurse -Force
+Push-Location $qaBackend.FullName
+cmd /d /c 'mvn -o -B -Daether.syncContext.named.factory=noop -Dmaven.test.skip=true package'
+Pop-Location
+.\qa05a.ps1 -Action Setup
+```
+
+Setup applies V1–V5 as owner, seeds a synthetic borrower, assessment and quote, compares the V5 records before and after V6, and verifies runtime grants. Hibernate validates the installed schema. Runtime grants cover required reads, inserts and column updates. Schema creation and migration history writes require the owner.
+
+The existing `.dart_tool/be05-app` bundle targets port `7360`. Build the QA bundle once for port `7365`, then reuse it until the app source or port changes.
+
+```powershell
+Push-Location etf-loans-flutter
+cmd /d /c 'flutter build web --no-pub --no-web-resources-cdn --no-wasm-dry-run --pwa-strategy=none --no-tree-shake-icons --output=.dart_tool/qa05a-web --dart-define=API_BASE_URL=http://127.0.0.1:7365'
+Pop-Location
+.\qa05a.ps1 -Action Start -VerificationScenario pass
+node tools/qa05a-smoke.mjs
+# Stop the acceptance services when finished.
+.\qa05a.ps1 -Action Stop
+```
+
+Open `http://127.0.0.1:7365` in Chrome. Register a fresh synthetic mobile number. Use mock OTP `123456`, PAN `ZZZZZ0000Z`, INR 42,000 monthly income and INR 1,000 external EMI. The bank form displays its fixture. The smoke test creates its own synthetic account, checks the dashboard APIs and all five checklist statuses, and persists a six-month INR 10,000 quote. Browser camera and Android acceptance use the interactive UI. Logs are under `.local-dev/qa05a`.
+
+QA-05A verified the owner migration and scoped grants, all 45 previously interrupted PostgreSQL cases across targeted reruns, and 28 HTTP checks through the direct backend and proxy. Chrome loaded the isolated bundle. Interactive camera and Android acceptance are pending.
 
 ## QA-02 functional inventory
 

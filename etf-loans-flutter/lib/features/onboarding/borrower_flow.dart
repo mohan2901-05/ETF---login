@@ -68,7 +68,10 @@ class _BorrowerFlowState extends State<BorrowerFlow> {
             child: PrimaryButton(
               title: 'Retry',
               onPressed: () {
-                setState(() => _profile = _loadProfile());
+                final profile = _loadProfile()..ignore();
+                setState(() {
+                  _profile = profile;
+                });
               },
             ),
           );

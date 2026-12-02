@@ -39,8 +39,7 @@ class _AddressVerificationScreenState extends State<AddressVerificationScreen> {
     final submit = widget.submit;
     return VerificationDetailsForm(
       title: 'Address and work',
-      description:
-          'Enter your current address and employment details for this offer.',
+      description: 'Save your self-declared address and work details.',
       submitLabel: 'Save details',
       onSessionExpired: widget.onSessionExpired,
       onSubmit: submit == null

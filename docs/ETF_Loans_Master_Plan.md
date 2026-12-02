@@ -1,5 +1,5 @@
 # ETF Loans — Complete Flutter Development Master Plan
-**Version 1.3 | QA-04 physical Android checkpoint**
+**Version 1.4 | BE-05 implementation checkpoint**
 
 ## 1. Reference analysis and scope
 Build a complete borrower-facing Flutter replica of the intern team's ETF Loans application (https://etf-loans.vercel.app/), extending the working Flutter login project rather than starting over. Sources: ETF Loans Site Map.html (mapped 14 November 2026), three batches of user-provided website screenshots, and the local login implementation/testing history. The screenshots are the latest visual reference; the site map documents earlier routing and API names. Live source and exact backend contracts remain to be inspected.
@@ -35,20 +35,20 @@ Some entries may become dialogs or reusable views rather than standalone routes.
 | ETF-012 | Eligibility | Checking eligibility | Implemented consent, authenticated polling and retry accepted in the local flow. |
 | ETF-013 | Eligibility | Credit score and eligibility result | Implemented synthetic result and offer handoff accepted. Approved production provider and reference screenshot pending. |
 | ETF-014 | Profile | Update income and details | Implemented financial persistence, consent and reassessment accepted in the local flow. |
-| ETF-015 | Verification | Face verification instructions | Flutter instructions and consent UI implemented. Approved consent and provider integration pending. |
-| ETF-016 | Verification | Live face check | Preview, permission, capture and processing UI implemented. Camera adapter pending. |
-| ETF-017 | Verification | Face verification result | Flutter result UI implemented. Authoritative provider responses pending. |
-| ETF-018 | Verification | Loan verification checklist | Flutter checklist and Phase 06B navigation implemented. Offer-scoped backend status pending. |
-| ETF-019 | Verification | Aadhaar verification | Consent and hosted-handoff UI implemented. DigiLocker adapter pending. |
-| ETF-020 | Verification | Aadhaar verification result | Provider-state and masked result UI implemented. Backend integration pending. |
-| ETF-021 | Verification | Address and work | Flutter form and in-memory draft implemented. Backend submission pending. |
-| ETF-022 | Verification | Bank account verification | Flutter form and validation implemented. Account verification adapter pending. |
+| ETF-015 | Verification | Face verification instructions | Camera consent and positioning guidance for the synthetic flow. |
+| ETF-016 | Verification | Live face check | Camera permission, preview, frame checks and randomized movement prompts. Android camera acceptance pending. |
+| ETF-017 | Verification | Face verification result | Server-persisted synthetic outcome and bounded retry. |
+| ETF-018 | Verification | Loan verification checklist | Offer-scoped status with existing PAN evidence and separate synthetic and self-declared labels. |
+| ETF-019 | Verification | Aadhaar verification | Versioned consent and a synthetic adapter. Hosted DigiLocker remains pending. |
+| ETF-020 | Verification | Aadhaar verification result | Persisted synthetic status, masked fixture and retry. |
+| ETF-021 | Verification | Address and work | Self-declared address, employer and role persist on the existing profile and reload for editing. |
+| ETF-022 | Verification | Bank account verification | Validated sample inputs, consent, persisted synthetic status and masked fixture. |
 | ETF-023 | Loan | Choose amount and EMI plan | Authenticated options with local synthetic pricing accepted in QA-04. |
 | ETF-024 | Loan | Review and accept | Implemented quotation review accepted in QA-04. Verification and final acceptance pending. |
 | ETF-025 | Loan | Expanded repayment schedule | Implemented server-calculated schedule accepted in QA-04. |
 | ETF-026 | Loan | Agreement and Key Facts Statement | Versioned text viewer implemented. Approved documents and download integration pending. |
 | ETF-027 | Loan | Loan confirmation | Design required |
-| ETF-028 | Main app | Home dashboard | Basic version exists |
+| ETF-028 | Main app | Home dashboard | Reference-led signed-in dashboard with current eligibility, verification progress and resume actions. Visual acceptance pending. |
 | ETF-029 | Main app | Loans and repayment management | Empty-state reference |
 | ETF-030 | Main app | Active loan details and EMI schedule | Design required |
 | ETF-031 | Main app | Profile | Reference available |
@@ -247,3 +247,25 @@ Pending work
 - ETF Loans Site Map.html (14 November 2026)
 - User-provided screenshot batches: IMG_2681 through IMG_2724 (including welcome, sign-in, result, offer, review, checklist, Home, Loans, Profile, account/recovery, update, Aadhaar, face, address/work, deletion, notifications and legal pages).
 - Existing local project and login repair/test reports. Exact current repository and backend access remain to be confirmed in Phase 00.
+
+## 23. BE-05 borrower verification and dashboard
+
+**Approved decisions, 2 December 2026.** V6 is additive and belongs to the existing synthetic-only Flyway location. It adds nullable address/work fields to the borrower profile and one attempt table keyed to the owner and eligibility assessment. V1–V5 need no changes or backfill. PAN status comes from the existing profile. Verification advances no loan approval or final acceptance.
+
+Local/test-only synthetic adapters require current consent and an owned, unexpired offer. Attempt IDs are single-use and results are replay-safe. An attempt expires within five minutes. A borrower can start up to three attempts per check in a rolling 30-minute window. Face, Aadhaar and bank results apply to the offer. Address/work fields are self-declared and belong to the profile. Only the approved bank fixture code reaches the server. The adapter returns a fixed mask. The Aadhaar flow has no number entry and no DigiLocker redirect in this phase.
+
+On Android, camera frames are sampled in memory for exposure and face position. The borrower centers their face, follows a randomized up/down prompt, and recenters before capture. Browsers use platform face detection when available and offer clearly labeled guided steps otherwise. Frames stay on the device and are discarded. The provider records a synthetic outcome. Production identity matching, certified liveness and hosted DigiLocker remain future integrations. Production verification fails closed.
+
+### BE-05 verification instructions
+
+1. Run `verify-phase02-backend.ps1` with the installed Maven path against its temporary PostgreSQL suite. Set `MAVEN_OPTS` to `-Daether.syncContext.named.factory=noop` if Maven cannot open its cache lock. The suite covers V1–V6 preservation, borrower ownership, expiration, replay, retries and the unchanged quote flow.
+2. Use the isolated V6 cluster and scoped runtime defined by the [QA-05A Windows guide](LOCAL-DEVELOPMENT-WINDOWS.md#qa-05a-isolated-be-05-acceptance). Start the acceptance services with `qa05a.ps1 -Action Start -VerificationScenario pass`.
+3. Run `flutter analyze` and `flutter test --no-pub --concurrency=1 --reporter expanded`. Open the QA-05A Chrome bundle at `http://127.0.0.1:7365`. Confirm new borrower onboarding, current eligibility, dashboard progress, all checklist steps, refresh and return to loan review. The bank fixture is displayed in the form.
+4. Run the existing **QA-04C ARM64 debug APK** workflow on the approved BE-05 revision. Install the `ETF-Loans-BE05-arm64-debug` artifact on the POCO F4 and use `adb reverse tcp:8080 tcp:8085` to reach QA-05A. Check camera permission denial and recovery, positioning, weak light, movement retry, app backgrounding, capture and persistence. Check Chrome with the same account for consistent checklist state.
+
+### BE-05 implementation evidence
+
+- The H2 regression ran 79 tests with 66 passes and 13 PostgreSQL-only skips. In a disposable PostgreSQL 18.7 cluster, the V5-to-V6 preservation test and all 11 eligibility, quotation and verification integration tests passed. A Windows PostgreSQL child exited with `0xC0000005` during later suites and reset their connections.
+- The Flutter VM regression passed 84 tests. The quotation API file failed to start in that run and both of its tests passed on retry. The focused retry passed 13 tests, including dashboard navigation, camera cancellation and movement, and the existing verification screens.
+- The normal Flutter web entry point compiled into `.dart_tool/be05-app`. A Chrome preview rendered the dashboard at 1473 and 390 CSS pixels. The desktop comparison checked the reference header, green borrowing-limit card and two-column composition. The narrow capture confirmed the cards stack and remain within the viewport. The preview used synthetic fixtures. The automated Chrome suite stalled during the installed Flutter SDK's test iframe bootstrap.
+- Physical Android camera acceptance and the BE-05 GitHub Actions APK remain pending.

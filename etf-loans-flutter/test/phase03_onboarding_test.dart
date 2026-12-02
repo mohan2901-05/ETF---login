@@ -302,7 +302,11 @@ Future<void> _openFlow(
   );
   await tester.tap(find.text('Open borrower flow'));
   await tester.pump();
-  if (settle) await tester.pumpAndSettle();
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump(const Duration(milliseconds: 500));
+  }
 }
 
 Finder _field(String label) => find.byWidgetPredicate(

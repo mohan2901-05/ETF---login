@@ -12,6 +12,16 @@ class ApiEligibilityService implements EligibilityService {
   );
   final NetworkService _network;
 
+  Future<EligibilityAssessment?> loadCurrent(String accessToken) async {
+    final response = await _network.get(
+      '$_endpoint/current',
+      authToken: accessToken,
+      requireFresh: true,
+    );
+    if (response['statusCode'] == 404) return null;
+    return _completed(response);
+  }
+
   @override
   Future<EligibilityAssessment> check({
     required String accessToken,

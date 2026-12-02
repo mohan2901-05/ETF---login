@@ -95,10 +95,66 @@ void main() {
     );
     expect(find.byType(CheckboxListTile), findsNothing);
   });
+
+  testWidgets(
+    'checklist round-trip revalidates the same quote and keeps the selection',
+    (tester) async {
+      final service = _PersistedService();
+      await _open(tester, service);
+      await tester.pumpAndSettle();
+      await _tap(tester, '6 months');
+      await _tap(tester, 'Review quote');
+      await _tap(tester, 'Verification checklist');
+      await _tap(tester, 'Return to loan review');
+
+      expect(service.requests, 1);
+      expect(service.reads, ['persisted-quote', 'persisted-quote']);
+      expect(find.text('₹56,000'), findsOneWidget);
+      final accept = find.ancestor(
+        of: find.text('Accept loan'),
+        matching: find.byType(ElevatedButton),
+      );
+      expect(tester.widget<ElevatedButton>(accept).onPressed, isNull);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<ChoiceChip>(find.byType(ChoiceChip)).selected,
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'an offer invalidated during verification hides the old quote on return',
+    (tester) async {
+      final service = _PersistedService();
+      await _open(tester, service);
+      await tester.pumpAndSettle();
+      await _tap(tester, '6 months');
+      await _tap(tester, 'Review quote');
+      await _tap(tester, 'Verification checklist');
+
+      service.stale = true;
+      await _tap(tester, 'Return to loan review');
+      expect(
+        find.text(
+          'This quote or offer has expired, or your borrower details changed.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('₹56,000'), findsNothing);
+      expect(find.text('Verification checklist'), findsNothing);
+      expect(find.text('Accept loan'), findsNothing);
+      await _tap(tester, 'Retry');
+      expect(service.requests, 2);
+      expect(find.text('₹56,000'), findsNothing);
+    },
+  );
 }
 
 // Synthetic values and documents used only by these widget tests.
 final _syntheticQuote = LoanQuote(
+  id: 'persisted-quote',
   principalPaise: 5000000,
   months: 6,
   totalRepaymentPaise: 5600000,
@@ -152,6 +208,38 @@ class _SyntheticService implements LoanQuoteService {
     expect(offerReference, 'synthetic-offer');
     selection = (amountPaise, months);
     return quote.future;
+  }
+}
+
+class _PersistedService extends _SyntheticService
+    implements PersistedLoanQuoteService {
+  bool stale = false;
+  int requests = 0;
+  final reads = <String>[];
+
+  @override
+  Future<LoanQuote> getQuote({
+    required String accessToken,
+    required String id,
+  }) async {
+    reads.add(id);
+    if (stale) throw const LoanQuoteStale();
+    return _syntheticQuote;
+  }
+
+  @override
+  Future<LoanQuote> requestQuote({
+    required String accessToken,
+    required String offerReference,
+    required int amountPaise,
+    required int months,
+    String? idempotencyKey,
+  }) async {
+    requests++;
+    expect((amountPaise, months), (5000000, 6));
+    expect(idempotencyKey, isNotEmpty);
+    if (stale) throw const LoanQuoteStale();
+    return _syntheticQuote;
   }
 }
 

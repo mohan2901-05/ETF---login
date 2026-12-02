@@ -11,11 +11,13 @@ class FaceVerificationInstructions extends StatefulWidget {
   const FaceVerificationInstructions({
     required this.openSession,
     required this.onSessionExpired,
+    this.synthetic = false,
     super.key,
   });
 
   final Future<FaceVerificationSession> Function(bool consent) openSession;
   final VoidCallback onSessionExpired;
+  final bool synthetic;
 
   @override
   State<FaceVerificationInstructions> createState() =>
@@ -78,8 +80,10 @@ class _FaceVerificationInstructionsState
         CheckboxListTile(
           contentPadding: EdgeInsets.zero,
           controlAffinity: ListTileControlAffinity.leading,
-          title: const Text(
-            'I agree to use my camera for this identity check.',
+          title: Text(
+            widget.synthetic
+                ? 'I agree to use my camera for this synthetic check. The frame stays on this device and is discarded.'
+                : 'I agree to use my camera for this identity check.',
           ),
           value: _consent,
           onChanged: (value) => setState(() => _consent = value ?? false),
@@ -102,6 +106,8 @@ enum _CameraState {
   denied,
   unavailable,
   interrupted,
+  expired,
+  retryLimited,
 }
 
 class LiveFaceVerificationScreen extends StatefulWidget {
@@ -124,6 +130,7 @@ class _LiveFaceVerificationState extends State<LiveFaceVerificationScreen>
   _CameraState _state = _CameraState.opening;
   FaceVerificationSession? _session;
   FaceVerificationResult? _result;
+  String? _captureGuidance;
   int _operation = 0;
 
   @override
@@ -143,6 +150,8 @@ class _LiveFaceVerificationState extends State<LiveFaceVerificationScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_result == null &&
         (state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden ||
+            (state == AppLifecycleState.inactive && _session != null) ||
             state == AppLifecycleState.detached)) {
       _release();
       setState(() => _state = _CameraState.interrupted);
@@ -161,6 +170,7 @@ class _LiveFaceVerificationState extends State<LiveFaceVerificationScreen>
     final operation = _operation;
     setState(() {
       _result = null;
+      _captureGuidance = null;
       _state = _CameraState.opening;
     });
     try {
@@ -182,8 +192,17 @@ class _LiveFaceVerificationState extends State<LiveFaceVerificationScreen>
     final session = _session;
     if (session == null || _state != _CameraState.ready) return;
     final operation = _operation;
-    setState(() => _state = _CameraState.processing);
+    setState(() {
+      _captureGuidance = null;
+      _state = _CameraState.processing;
+    });
     try {
+      if (session is GuidedFaceSession && !session.readyToCapture) {
+        await session.checkPosition();
+        if (mounted && operation == _operation)
+          setState(() => _state = _CameraState.ready);
+        return;
+      }
       final result = await session.captureAndVerify();
       if (!mounted || operation != _operation) return;
       _release();
@@ -195,10 +214,22 @@ class _LiveFaceVerificationState extends State<LiveFaceVerificationScreen>
 
   void _handleError(Object error, int operation) {
     if (!mounted || operation != _operation) return;
+    if (error == VerificationIssue.poorCapture ||
+        error == VerificationIssue.facePosition) {
+      setState(() {
+        _captureGuidance = error == VerificationIssue.poorCapture
+            ? 'Move to even light, hold still and try again.'
+            : 'Keep one face visible, look straight ahead and follow the position prompt.';
+        _state = _CameraState.ready;
+      });
+      return;
+    }
     _release();
     setState(
       () => _state = switch (error) {
         VerificationIssue.permissionDenied => _CameraState.denied,
+        VerificationIssue.expired => _CameraState.expired,
+        VerificationIssue.retryLimited => _CameraState.retryLimited,
         VerificationIssue.unavailable ||
         InvalidSessionException() => _CameraState.unavailable,
         _ => _CameraState.interrupted,
@@ -214,15 +245,27 @@ class _LiveFaceVerificationState extends State<LiveFaceVerificationScreen>
       return FaceVerificationResultScreen(result: result, onRetry: _open);
     final busy =
         _state == _CameraState.opening || _state == _CameraState.processing;
+    final session = _session;
+    final guided = session is GuidedFaceSession ? session : null;
     final message = switch (_state) {
       _CameraState.opening => 'Starting camera',
-      _CameraState.ready => 'Position your face inside the oval.',
-      _CameraState.processing => 'Waiting for the verification provider',
+      _CameraState.ready =>
+        guided?.instruction ?? 'Position your face inside the oval.',
+      _CameraState.processing =>
+        guided?.readyToCapture == false
+            ? 'Checking camera position'
+            : guided == null
+            ? 'Waiting for the verification provider'
+            : 'Processing the capture',
       _CameraState.denied => 'Camera access was denied. Allow access in your device settings, then try again.',
       _CameraState.unavailable =>
         'The camera or verification provider is currently unavailable.',
       _CameraState.interrupted =>
         'The face check was interrupted. You can try again.',
+      _CameraState.expired =>
+        'This offer expired. Return to Home to check for a current offer.',
+      _CameraState.retryLimited =>
+        'The retry limit was reached. Try again after 30 minutes.',
     };
     return BorrowerPage(
       title: 'Live face check',
@@ -232,8 +275,26 @@ class _LiveFaceVerificationState extends State<LiveFaceVerificationScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_state == _CameraState.ready)
-            _FacePreview(textureId: _session?.textureId),
+          if (_state == _CameraState.ready ||
+              (_state == _CameraState.processing && guided != null)) ...[
+            _FacePreview(
+              textureId: _session?.textureId,
+              preview: switch (_session) {
+                FacePreviewSession session => session.buildPreview(),
+                _ => null,
+              },
+            ),
+            if (guided?.guidedOnly == true) ...[
+              const SizedBox(height: 12),
+              const BorrowerNotice(
+                'Face detection is unavailable here. Follow the guide to complete the demo.',
+              ),
+            ],
+            if (_captureGuidance case final guidance?) ...[
+              const SizedBox(height: 12),
+              BorrowerNotice(guidance, isError: true),
+            ],
+          ],
           if (_state != _CameraState.ready)
             BorrowerNotice(
               message,
@@ -247,7 +308,12 @@ class _LiveFaceVerificationState extends State<LiveFaceVerificationScreen>
           ],
           const SizedBox(height: 20),
           if (_state == _CameraState.ready)
-            PrimaryButton(title: 'Capture', onPressed: _capture)
+            PrimaryButton(
+              title: guided?.readyToCapture == false
+                  ? 'Check position'
+                  : 'Capture',
+              onPressed: _capture,
+            )
           else if (_state == _CameraState.denied ||
               _state == _CameraState.interrupted)
             PrimaryButton(title: 'Try again', onPressed: _open),
@@ -258,9 +324,10 @@ class _LiveFaceVerificationState extends State<LiveFaceVerificationScreen>
 }
 
 class _FacePreview extends StatelessWidget {
-  const _FacePreview({this.textureId});
+  const _FacePreview({this.textureId, this.preview});
 
   final int? textureId;
+  final Widget? preview;
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -272,7 +339,9 @@ class _FacePreview extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (textureId case final id?)
+            if (preview case final widget?)
+              Center(child: widget)
+            else if (textureId case final id?)
               Texture(textureId: id)
             else
               const ColoredBox(color: ThemeConfig.primaryGreenDeep),
@@ -307,6 +376,10 @@ class FaceVerificationResultScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final message = switch (result.status) {
+      VerificationStatus.completed when result.synthetic =>
+        'The face check completed for this demo.',
+      VerificationStatus.failed when result.synthetic =>
+        'The synthetic face check failed.',
       VerificationStatus.completed =>
         'The verification provider confirmed your face check.',
       VerificationStatus.failed =>

@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @EnabledIfEnvironmentVariable(named = "ETF_BE03_MIGRATION_URL", matches = ".+")
 class EligibilityPostgresMigrationTests {
     @Test
-    void v4AndV5PreservePreviouslyMigratedData() {
+    void v4ThroughV6PreservePreviouslyMigratedData() {
         String url = System.getenv("ETF_BE03_MIGRATION_URL");
         assertTrue(url.matches("jdbc:postgresql://127\\.0\\.0\\.1:[0-9]{1,5}/etf_be03_migration"));
         try (var datasource = new HikariDataSource()) {
@@ -58,6 +58,7 @@ class EligibilityPostgresMigrationTests {
             assertEquals(List.of("1", "2", "3", "4"),
                     jdbc.queryForList("select version from flyway_schema_history order by installed_rank", String.class));
 
+            var assessment = UUID.randomUUID();
             jdbc.update("""
                     insert into eligibility_assessments
                     (id, profile_id, financial_revision, idempotency_key, kind, state, consent_version,
@@ -66,20 +67,41 @@ class EligibilityPostgresMigrationTests {
                     values (?, ?, 0, 'v4-fixture', 'INITIAL', 'COMPLETED', 1, now(), now(), now(),
                             now() + interval '20 sec', now() + interval '1 hour',
                             'ELIGIBLE', 5000000, 1000000, ?, true)
-                    """, UUID.randomUUID(), user, UUID.randomUUID());
+                    """, assessment, user, UUID.randomUUID());
             var preserved = List.of("users", "user_sessions", "otp_challenges", "password_grants",
                     "borrower_profiles", "eligibility_assessments", "flyway_schema_history");
             var snapshots = preserved.stream().map(table -> "select to_jsonb(t)::text from " + table
                     + " t" + (table.equals("flyway_schema_history") ? " where installed_rank <= 4 order by installed_rank" : ""))
                     .toList();
             var beforeV5 = snapshots.stream().map(query -> jdbc.queryForList(query, String.class)).toList();
-            var v5 = Flyway.configure().dataSource(datasource).locations(locations).load();
+            var v5 = Flyway.configure().dataSource(datasource).locations(locations).target("5").load();
             assertEquals(1, v5.migrate().migrationsExecuted);
-            v5.validate();
             assertEquals(beforeV5, snapshots.stream().map(query -> jdbc.queryForList(query, String.class)).toList());
             assertEquals(List.of("1", "2", "3", "4", "5"),
                     jdbc.queryForList("select version from flyway_schema_history order by installed_rank", String.class));
             assertEquals(0, jdbc.queryForObject("select count(*) from loan_quotations", Integer.class));
+            jdbc.update("""
+                    insert into loan_quotations
+                    values (?, ?, 0, ?, 'v5-fixture', 1000000, 6, 'fixture', now(), now() + interval '1 hour', '{}')
+                    """, UUID.randomUUID(), user, assessment);
+
+            var v6Snapshots = List.of(
+                    "select to_jsonb(t)::text from users t",
+                    "select to_jsonb(t)::text from user_sessions t",
+                    "select to_jsonb(t)::text from otp_challenges t",
+                    "select to_jsonb(t)::text from password_grants t",
+                    "select to_jsonb(t)::text from eligibility_assessments t",
+                    "select to_jsonb(t)::text from loan_quotations t",
+                    "select to_jsonb(t)::text from flyway_schema_history t where installed_rank <= 5 order by installed_rank",
+                    "select jsonb_strip_nulls(to_jsonb(t))::text from borrower_profiles t");
+            var beforeV6 = v6Snapshots.stream().map(query -> jdbc.queryForList(query, String.class)).toList();
+            var v6 = Flyway.configure().dataSource(datasource).locations(locations).load();
+            assertEquals(1, v6.migrate().migrationsExecuted);
+            v6.validate();
+            assertEquals(beforeV6, v6Snapshots.stream().map(query -> jdbc.queryForList(query, String.class)).toList());
+            assertEquals(List.of("1", "2", "3", "4", "5", "6"),
+                    jdbc.queryForList("select version from flyway_schema_history order by installed_rank", String.class));
+            assertEquals(0, jdbc.queryForObject("select count(*) from verification_attempts", Integer.class));
         }
     }
 }

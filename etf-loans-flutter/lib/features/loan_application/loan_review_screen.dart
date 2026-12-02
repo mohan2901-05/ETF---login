@@ -23,7 +23,7 @@ class LoanReviewScreen extends StatefulWidget {
 
   final Future<LoanQuote> Function() loadQuote;
   final VoidCallback onSessionExpired;
-  final VoidCallback? openVerification;
+  final Future<void> Function()? openVerification;
   final Future<LoanQuote> Function()? revalidateQuote;
   final Future<LoanQuote> Function()? renewQuote;
 
@@ -35,6 +35,7 @@ class _LoanReviewScreenState extends State<LoanReviewScreen> {
   late Future<LoanQuote> _quote = _loadQuote();
   AppLifecycleListener? _lifecycle;
   bool _loading = false;
+  bool _verificationOpen = false;
 
   @override
   void initState() {
@@ -71,7 +72,7 @@ class _LoanReviewScreenState extends State<LoanReviewScreen> {
 
   void _refresh() {
     if (!_loading) {
-      final next = _loadQuote();
+      final next = _loadQuote(widget.revalidateQuote)..ignore();
       setState(() {
         _quote = next;
       });
@@ -80,7 +81,7 @@ class _LoanReviewScreenState extends State<LoanReviewScreen> {
 
   void _renew() {
     if (!_loading) {
-      final next = _loadQuote(widget.renewQuote);
+      final next = _loadQuote(widget.renewQuote)..ignore();
       setState(() {
         _quote = next;
       });
@@ -98,6 +99,31 @@ class _LoanReviewScreenState extends State<LoanReviewScreen> {
       ),
     );
     if (mounted && widget.revalidateQuote != null) _refresh();
+  }
+
+  Future<void> _verify() async {
+    final open = widget.openVerification;
+    if (open == null || _verificationOpen || _loading) return;
+    _verificationOpen = true;
+    try {
+      final validate = widget.revalidateQuote;
+      if (validate != null) {
+        final current = _loadQuote(validate)..ignore();
+        setState(() {
+          _quote = current;
+        });
+        try {
+          await current;
+        } catch (_) {
+          return; // The review displays the authoritative load error.
+        }
+      }
+      if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+      await open();
+      if (mounted && widget.revalidateQuote != null) _refresh();
+    } finally {
+      _verificationOpen = false;
+    }
   }
 
   @override
@@ -133,7 +159,7 @@ class _LoanReviewScreenState extends State<LoanReviewScreen> {
           quote: snapshot.requireData,
           onRefresh: _renew,
           openSchedule: () => _schedule(snapshot.requireData),
-          openVerification: widget.openVerification,
+          openVerification: widget.openVerification == null ? null : _verify,
         );
       },
     ),

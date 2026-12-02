@@ -21,6 +21,7 @@ class VerificationChecklistScreen extends StatefulWidget {
     this.service = const UnavailableLoanVerificationService(),
     this.additionalService,
     this.onOpenOtherCheck,
+    this.returnLabel = 'Return to loan review',
     super.key,
   });
 
@@ -29,6 +30,7 @@ class VerificationChecklistScreen extends StatefulWidget {
   final VoidCallback onSessionExpired;
   final LoanVerificationService service;
   final AdditionalVerificationService? additionalService;
+  final String returnLabel;
 
   /// Optional navigation override for the additional checks.
   final Future<void> Function(VerificationKind kind)? onOpenOtherCheck;
@@ -63,9 +65,14 @@ class _VerificationChecklistScreenState
     }
   }
 
-  void _refresh() => setState(() => _checklist = _load());
+  void _refresh() {
+    final checklist = _load()..ignore();
+    setState(() {
+      _checklist = checklist;
+    });
+  }
 
-  Future<void> _open(VerificationKind kind) async {
+  Future<void> _open(VerificationKind kind, VerificationCheck? check) async {
     if (_checkOpen) return;
     _checkOpen = true;
     try {
@@ -74,6 +81,7 @@ class _VerificationChecklistScreenState
           MaterialPageRoute(
             builder: (_) => FaceVerificationInstructions(
               onSessionExpired: widget.onSessionExpired,
+              synthetic: check?.evidence == 'synthetic',
               openSession: (consent) => widget.service.openFaceSession(
                 accessToken: widget.accessToken,
                 offerReference: widget.offerReference,
@@ -87,8 +95,8 @@ class _VerificationChecklistScreenState
         if (openOther != null) {
           await openOther(kind);
         } else {
-          final page = _additionalCheck(kind);
-          if (page != null) {
+          final page = await _additionalCheck(kind, check);
+          if (page != null && mounted) {
             await Navigator.of(context)
                 .push<void>(MaterialPageRoute(builder: (_) => page));
           }
@@ -97,20 +105,45 @@ class _VerificationChecklistScreenState
     } on InvalidSessionException {
       if (mounted) widget.onSessionExpired();
       return;
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not open this check. Try again.'),
+          ),
+        );
+      }
     } finally {
       _checkOpen = false;
     }
     if (mounted) _refresh();
   }
 
-  Widget? _additionalCheck(VerificationKind kind) {
+  Future<Widget?> _additionalCheck(
+    VerificationKind kind,
+    VerificationCheck? check,
+  ) async {
     final service = widget.additionalService;
     final token = widget.accessToken;
     final offer = widget.offerReference;
     final expired = widget.onSessionExpired;
+    if (kind == VerificationKind.address &&
+        service is SavedVerificationAddress &&
+        _addressDraft.fields.isEmpty) {
+      final saved = await (service as SavedVerificationAddress).loadAddress(
+        accessToken: token,
+        offerReference: offer,
+      );
+      if (saved != null) {
+        _addressDraft.fields.addAll(saved.fields);
+        _addressDraft.housing = saved.housing;
+      }
+    }
     return switch (kind) {
       VerificationKind.aadhaar => AadhaarVerificationScreen(
         onSessionExpired: expired,
+        synthetic: check?.evidence == 'synthetic',
+        openSavedResult: check?.status == VerificationStatus.completed,
         start: service == null
             ? null
             : (consent) => service.startAadhaar(
@@ -138,6 +171,7 @@ class _VerificationChecklistScreenState
       ),
       VerificationKind.bank => BankVerificationScreen(
         onSessionExpired: expired,
+        synthetic: check?.evidence == 'synthetic',
         submit: service == null
             ? null
             : (details) => service.submitBankAccount(
@@ -189,8 +223,13 @@ class _VerificationChecklistScreenState
               ),
             ),
             const SizedBox(height: 18),
+            if (!snapshot.hasError)
+              TextButton(
+                onPressed: _refresh,
+                child: const Text('Refresh status'),
+              ),
             OutlineButton(
-              title: 'Return to loan review',
+              title: widget.returnLabel,
               onPressed: () => Navigator.of(context).pop(),
             ),
           ],
@@ -206,6 +245,24 @@ class _VerificationChecklistScreenState
         (status == VerificationStatus.pending ||
             status == VerificationStatus.failed);
     final enabled = canOpen && kind != VerificationKind.pan;
+    final canReview =
+        status == VerificationStatus.completed &&
+        ((kind == VerificationKind.address && check?.canStart == true) ||
+            (kind == VerificationKind.aadhaar &&
+                check?.evidence == 'synthetic'));
+    final label = switch (check?.evidence) {
+      'self-declared' when status == VerificationStatus.completed =>
+        'Self-declared details saved',
+      'synthetic' when status == VerificationStatus.completed =>
+        check?.maskedReference == null
+            ? 'Synthetic check completed'
+            : 'Synthetic check completed (${check!.maskedReference})',
+      'synthetic'
+          when status == VerificationStatus.failed &&
+              check?.canStart == false =>
+        'Failed. Retry window active.',
+      _ => status.label,
+    };
     final (icon, color) = switch (status) {
       VerificationStatus.pending => (Icons.schedule, ThemeConfig.mutedText),
       VerificationStatus.completed => (
@@ -222,9 +279,9 @@ class _VerificationChecklistScreenState
       contentPadding: EdgeInsets.zero,
       leading: Icon(icon, color: color),
       title: Text(kind.label),
-      subtitle: Text(status.label),
-      trailing: enabled ? const Icon(Icons.chevron_right) : null,
-      onTap: enabled ? () => _open(kind) : null,
+      subtitle: Text(label),
+      trailing: enabled || canReview ? const Icon(Icons.chevron_right) : null,
+      onTap: enabled || canReview ? () => _open(kind, check) : null,
     );
   }
 }

@@ -71,7 +71,7 @@ class BorrowerProfileTests {
                 .andExpect(jsonPath("$.pan").doesNotExist())
                 .andExpect(jsonPath("$.panProviderReference").doesNotExist());
         var before = jdbc.queryForMap("select * from borrower_profiles where user_id = ?", owner.id());
-        assertTrue(before.values().stream().noneMatch(value -> FIXTURE_PAN.equals(value.toString())));
+        assertTrue(before.values().stream().noneMatch(FIXTURE_PAN::equals));
         assertNotNull(before.get("pan_consented_at"));
         assertNotNull(before.get("pan_verified_at"));
         assertNotNull(before.get("created_at"));

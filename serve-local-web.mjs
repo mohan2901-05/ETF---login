@@ -4,7 +4,11 @@ import { createServer, request } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 
 const root = resolve(process.argv[2] ?? 'etf-loans-flutter/build/web');
-const origin = 'http://127.0.0.1:7360';
+if (process.argv[3] && process.argv[3] !== '--qa05a') throw new Error('Unknown web server option.');
+const qa05a = process.argv[3] === '--qa05a';
+const webPort = qa05a ? 7365 : 7360;
+const backendPort = qa05a ? 8085 : 8080;
+const origin = `http://127.0.0.1:${webPort}`;
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript',
   '.json': 'application/json', '.wasm': 'application/wasm', '.css': 'text/css',
@@ -46,13 +50,13 @@ createServer(async (req, res) => {
   try {
     const url = new URL(req.url, origin);
     if (url.pathname.startsWith('/api/')) {
-      const synthetic = await fetch('http://127.0.0.1:8080/api/health', {
+      const synthetic = await fetch(`http://127.0.0.1:${backendPort}/api/health`, {
         redirect: 'error', signal: AbortSignal.timeout(2000),
       }).then(async response => response.ok && (await response.json()).mode === 'local-synthetic')
         .catch(() => false);
       if (!synthetic) { res.writeHead(503); res.end(); return; }
       const upstream = request({
-        hostname: '127.0.0.1', port: 8080, method: req.method,
+        hostname: '127.0.0.1', port: backendPort, method: req.method,
         path: url.pathname + url.search, headers: req.headers,
       }, response => {
         res.writeHead(response.statusCode, { ...response.headers, 'cache-control': 'no-store' });
@@ -80,4 +84,4 @@ createServer(async (req, res) => {
     res.writeHead(400);
     res.end();
   }
-}).listen(7360, '127.0.0.1', () => console.log(`ETF Loans ready at ${origin}`));
+}).listen(webPort, '127.0.0.1', () => console.log(`ETF Loans ready at ${origin}`));

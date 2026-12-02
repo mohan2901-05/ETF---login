@@ -28,3 +28,10 @@ abstract interface class AdditionalVerificationService {
     required BankAccountDetails details,
   });
 }
+
+abstract interface class SavedVerificationAddress {
+  Future<AddressDetails?> loadAddress({
+    required String accessToken,
+    required String offerReference,
+  });
+}

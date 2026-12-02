@@ -11,12 +11,16 @@ class AadhaarVerificationScreen extends StatefulWidget {
     this.start,
     this.checkStatus,
     required this.onSessionExpired,
+    this.synthetic = false,
+    this.openSavedResult = false,
     super.key,
   });
 
   final Future<AadhaarResult> Function(bool consent)? start;
   final Future<AadhaarResult> Function()? checkStatus;
   final VoidCallback onSessionExpired;
+  final bool synthetic;
+  final bool openSavedResult;
 
   @override
   State<AadhaarVerificationScreen> createState() =>
@@ -29,6 +33,14 @@ class _AadhaarVerificationScreenState extends State<AadhaarVerificationScreen> {
   bool _unavailable = false;
   String? _error;
   AadhaarResult? _result;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.openSavedResult && widget.checkStatus != null) {
+      _request(widget.checkStatus!);
+    }
+  }
 
   Future<void> _request(Future<AadhaarResult> Function() operation) async {
     if (_busy || _unavailable) return;
@@ -45,9 +57,13 @@ class _AadhaarVerificationScreenState extends State<AadhaarVerificationScreen> {
       if (mounted) {
         setState(() {
           _unavailable = issue == VerificationIssue.unavailable;
-          if (!_unavailable) {
-            _error = 'We couldn’t check your Aadhaar status. Please try again.';
-          }
+          _error = switch (issue) {
+            VerificationIssue.unavailable => null,
+            VerificationIssue.expired => 'This offer expired. Return to Home to check for a current offer.',
+            VerificationIssue.retryLimited =>
+              'The retry limit was reached. Try again after 30 minutes.',
+            _ => 'We couldn’t check your Aadhaar status. Please try again.',
+          };
         });
       }
     } catch (_) {
@@ -78,12 +94,23 @@ class _AadhaarVerificationScreenState extends State<AadhaarVerificationScreen> {
         onCheckStatus: checkStatus != null && !unavailable
             ? () => _request(checkStatus)
             : null,
+        onRetry:
+            result.canRetry &&
+                result.status == VerificationStatus.failed &&
+                !unavailable
+            ? () => setState(() {
+                _result = null;
+                _consent = false;
+              })
+            : null,
       );
     }
 
     return BorrowerPage(
       title: 'Verify Aadhaar',
-      description: 'Continue to DigiLocker to authorize sharing for this identity check.',
+      description: widget.synthetic
+          ? 'Run the demo Aadhaar check using a synthetic fixture.'
+          : 'Continue to DigiLocker to authorize sharing for this identity check.',
       submitting: _busy,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -92,8 +119,10 @@ class _AadhaarVerificationScreenState extends State<AadhaarVerificationScreen> {
           CheckboxListTile(
             contentPadding: EdgeInsets.zero,
             controlAffinity: ListTileControlAffinity.leading,
-            title: const Text(
-              'I agree to share Aadhaar information through DigiLocker for this check.',
+            title: Text(
+              widget.synthetic
+                  ? 'I agree to run the synthetic Aadhaar check without sharing an Aadhaar number.'
+                  : 'I agree to share Aadhaar information through DigiLocker for this check.',
             ),
             value: _consent,
             onChanged: unavailable || _busy
@@ -102,7 +131,9 @@ class _AadhaarVerificationScreenState extends State<AadhaarVerificationScreen> {
           ),
           const SizedBox(height: 16),
           PrimaryButton(
-            title: 'Continue to DigiLocker',
+            title: widget.synthetic
+                ? 'Run demo check'
+                : 'Continue to DigiLocker',
             enabled: _consent && !unavailable,
             isLoading: _busy,
             onPressed: () {
@@ -121,6 +152,7 @@ class AadhaarVerificationResultScreen extends StatelessWidget {
     this.busy = false,
     this.notice,
     this.onCheckStatus,
+    this.onRetry,
     super.key,
   });
 
@@ -128,11 +160,16 @@ class AadhaarVerificationResultScreen extends StatelessWidget {
   final bool busy;
   final String? notice;
   final VoidCallback? onCheckStatus;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
     final refresh = onCheckStatus;
     final description = switch (result.status) {
+      VerificationStatus.completed when result.synthetic =>
+        'The Aadhaar check completed for this demo.',
+      VerificationStatus.failed when result.synthetic =>
+        'The synthetic Aadhaar check failed.',
       VerificationStatus.completed =>
         'The verification provider confirmed your identity check.',
       VerificationStatus.pending =>
@@ -155,7 +192,7 @@ class AadhaarVerificationResultScreen extends StatelessWidget {
           if (result.maskedAadhaar case final masked?) ...[
             const SizedBox(height: 16),
             Text(
-              'Masked Aadhaar',
+              result.synthetic ? 'Masked demo reference' : 'Masked Aadhaar',
               style: Theme.of(context).textTheme.labelLarge,
             ),
             const SizedBox(height: 4),
@@ -166,6 +203,10 @@ class AadhaarVerificationResultScreen extends StatelessWidget {
             BorrowerNotice(message),
           ],
           const SizedBox(height: 16),
+          if (onRetry != null) ...[
+            PrimaryButton(title: 'Try again', onPressed: onRetry!),
+            const SizedBox(height: 12),
+          ],
           if (result.status == VerificationStatus.pending &&
               refresh != null) ...[
             PrimaryButton(

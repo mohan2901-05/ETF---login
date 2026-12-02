@@ -136,8 +136,7 @@ void main() {
       expect(service.kinds, isEmpty);
 
       borrower.onboarding.complete();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
       expect(service.kinds, isEmpty);
       await _grantCreditConsent(tester);
       expect(service.kinds, [EligibilityCheckKind.initial]);

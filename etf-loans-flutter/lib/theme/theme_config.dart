@@ -107,6 +107,7 @@ class ThemeConfig {
 
   // Light Theme
   static ThemeData lightTheme = ThemeData(
+    splashFactory: InkRipple.splashFactory,
     useMaterial3: true,
     fontFamily: bodyFontFamily,
     brightness: Brightness.light,
@@ -281,6 +282,7 @@ class ThemeConfig {
 
   // Dark Theme (kept for completeness, not used in login flow)
   static ThemeData darkTheme = ThemeData(
+    splashFactory: InkRipple.splashFactory,
     useMaterial3: true,
     brightness: Brightness.dark,
     colorScheme: ColorScheme.dark(

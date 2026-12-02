@@ -93,7 +93,7 @@ public class EligibilityService {
             assessments.flush();
             pending = null;
         }
-        var reusable = pending != null ? pending : reusableResult(owner, revision, request, now);
+        var reusable = pending != null ? pending : reusableResult(owner, revision, request.consentVersion(), now);
         var row = new EligibilityAssessment(owner, revision, key, request, provider.synthetic(), now,
                 reusable == null ? now.plus(PROCESSING_WINDOW) : reusable.processingDeadline(),
                 reusable == null ? null : reusable.id());
@@ -105,10 +105,10 @@ public class EligibilityService {
         return new Reservation(row, input, now);
     }
 
-    private EligibilityAssessment reusableResult(UUID owner, long revision, Request request, Instant now) {
+    private EligibilityAssessment reusableResult(UUID owner, long revision, short consentVersion, Instant now) {
         return assessments
                 .findFirstByProfileIdAndFinancialRevisionAndStateAndSyntheticAndConsentVersionAndResultExpiresAtAfterOrderByResultExpiresAtDesc(
-                        owner, revision, State.COMPLETED, provider.synthetic(), request.consentVersion(), now).orElse(null);
+                        owner, revision, State.COMPLETED, provider.synthetic(), consentVersion, now).orElse(null);
     }
 
     @Transactional(propagation = Propagation.NEVER)
@@ -120,6 +120,18 @@ public class EligibilityService {
             return new Reservation(current(owner, profile, row, now), null, now);
         });
         return present(reservation.assessment(), reservation.observedAt());
+    }
+
+    @Transactional
+    public Assessment latestCompleted(UUID owner) {
+        var profile = profiles.lockByUserId(owner).filter(BorrowerProfile::isPanVerified)
+                .orElseThrow(EligibilityService::missing);
+        if (provider == null) throw unavailable();
+
+        Instant now = Instant.now();
+        var row = reusableResult(owner, profile.financialRevision(), Request.CURRENT_CONSENT, now);
+        if (row == null) throw missing();
+        return present(row, now);
     }
 
     /** Server-side guard for a downstream consumer of a borrower offer. */

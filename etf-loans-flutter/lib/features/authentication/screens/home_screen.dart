@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:etf_loans/core/constants/app_routes.dart';
 import 'package:etf_loans/features/authentication/services/authentication_service.dart';
 import 'package:etf_loans/core/network/network_service.dart';
 import 'package:etf_loans/theme/theme_config.dart';
 import 'package:etf_loans/features/authentication/models/auth_models.dart';
+import 'package:etf_loans/features/authentication/screens/borrower_dashboard.dart';
 import 'package:etf_loans/core/errors/app_errors.dart';
 import 'package:etf_loans/features/eligibility/api_eligibility_service.dart';
 import 'package:etf_loans/features/eligibility/eligibility_flow.dart';
@@ -17,7 +17,11 @@ import 'package:etf_loans/features/onboarding/api_borrower_service.dart';
 import 'package:etf_loans/features/onboarding/borrower_details.dart';
 import 'package:etf_loans/features/onboarding/borrower_flow.dart';
 import 'package:etf_loans/features/onboarding/borrower_service.dart';
-import 'package:etf_loans/shared/widgets/custom_widgets.dart';
+import 'package:etf_loans/features/verification/additional_verification_service.dart';
+import 'package:etf_loans/features/verification/api_verification_service.dart';
+import 'package:etf_loans/features/verification/verification_checklist_screen.dart';
+import 'package:etf_loans/features/verification/verification_models.dart';
+import 'package:etf_loans/features/verification/verification_service.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -26,6 +30,10 @@ class HomeScreen extends StatefulWidget {
   final BorrowerService? borrowerService;
   final EligibilityService? eligibilityService;
   final LoanQuoteService? loanQuoteService;
+  final LoanVerificationService? verificationService;
+  final AdditionalVerificationService? additionalVerificationService;
+  final Future<EligibilityAssessment?> Function(String token)?
+  loadCurrentEligibility;
 
   const HomeScreen({
     this.initialUser,
@@ -33,6 +41,9 @@ class HomeScreen extends StatefulWidget {
     this.borrowerService,
     this.eligibilityService,
     this.loanQuoteService,
+    this.verificationService,
+    this.additionalVerificationService,
+    this.loadCurrentEligibility,
     super.key,
   });
 
@@ -43,8 +54,9 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   late final AuthenticationService _authService;
   late final BorrowerService _apiBorrowerService;
-  late final EligibilityService _apiEligibilityService;
+  late final ApiEligibilityService _apiEligibilityService;
   late final LoanQuoteService _apiLoanQuoteService;
+  late final ApiVerificationService _apiVerificationService;
   late final FlutterSecureStorage _secureStorage;
 
   UserProfile? _user;
@@ -54,6 +66,17 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _openingBorrowerFlow = false;
   bool _loanSelectionOpen = false;
   String? _errorMessage;
+  BorrowerProfile? _profile;
+  EligibilityAssessment? _assessment;
+  bool _dashboardLoading = false;
+  bool _dashboardFailed = false;
+  bool _verificationOpen = false;
+  bool _verificationLoadFailed = false;
+  Map<VerificationKind, VerificationCheck>? _checks;
+  LoanVerificationService get _verification =>
+      widget.verificationService ?? _apiVerificationService;
+  AdditionalVerificationService get _additionalVerification =>
+      widget.additionalVerificationService ?? _apiVerificationService;
 
   @override
   void initState() {
@@ -63,13 +86,16 @@ class _HomeScreenState extends State<HomeScreen> {
     _apiBorrowerService = ApiBorrowerService(network);
     _apiEligibilityService = ApiEligibilityService(network);
     _apiLoanQuoteService = ApiLoanQuoteService(network);
+    _apiVerificationService = ApiVerificationService(network);
     _secureStorage = const FlutterSecureStorage();
     _initializeUser();
   }
 
   Future<void> _initializeUser() async {
+    _errorMessage = null;
     try {
-      _accessToken = widget.initialToken ?? await _secureStorage.read(key: 'accessToken');
+      _accessToken =
+          widget.initialToken ?? await _secureStorage.read(key: 'accessToken');
 
       if (widget.initialUser != null && widget.initialToken != null) {
         _user = widget.initialUser;
@@ -84,8 +110,107 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (e) {
       _errorMessage = 'Failed to load user profile';
     } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+    if (mounted && _user != null) await _loadDashboard();
+  }
+
+  Future<void> _loadDashboard() async {
+    final token = _accessToken;
+    if (token == null || _dashboardLoading) return;
+    setState(() {
+      _dashboardLoading = true;
+      _dashboardFailed = false;
+      _verificationLoadFailed = false;
+      _assessment = null;
+      _checks = null;
+    });
+    try {
+      final profile = await (widget.borrowerService ?? _apiBorrowerService)
+          .loadProfile(accessToken: token);
+      if (!mounted || _accessToken != token) return;
+      _profile = profile;
+      final loadCurrent =
+          widget.loadCurrentEligibility ??
+          (widget.eligibilityService == null
+              ? _apiEligibilityService.loadCurrent
+              : null);
+      if (profile != null && loadCurrent != null) {
+        final assessment = await loadCurrent(token);
+        if (!mounted || _accessToken != token) return;
+        _assessment = assessment;
+        final offer = assessment?.offer?.applicationReference;
+        if (offer != null) {
+          setState(() {});
+          try {
+            _checks = await _verification.loadChecklist(
+              accessToken: token,
+              offerReference: offer,
+            );
+          } on InvalidSessionException {
+            rethrow;
+          } catch (_) {
+            _verificationLoadFailed = true;
+          }
+        }
+      }
+    } on InvalidSessionException {
+      if (mounted) await _expireBorrowerSession(token);
+    } catch (_) {
+      _dashboardFailed = true;
+    } finally {
+      if (mounted) setState(() => _dashboardLoading = false);
+    }
+  }
+
+  Future<void> _resumeVerification(String token, String offer) async {
+    if (_verificationOpen) return;
+    setState(() => _verificationOpen = true);
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => VerificationChecklistScreen(
+            accessToken: token,
+            offerReference: offer,
+            service: _verification,
+            additionalService: _additionalVerification,
+            returnLabel: 'Return to home',
+            onSessionExpired: () => _expireBorrowerSession(token),
+          ),
+        ),
+      );
+    } finally {
       if (mounted) {
-        setState(() => _isLoading = false);
+        setState(() => _verificationOpen = false);
+        await _loadDashboard();
+      }
+    }
+  }
+
+  Future<void> _resumeLoan(
+    String token,
+    EligibilityAssessment assessment,
+  ) async {
+    if (_openingBorrowerFlow || _loanSelectionOpen) return;
+    setState(() => _openingBorrowerFlow = true);
+    try {
+      await (widget.eligibilityService ?? _apiEligibilityService).confirmOffer(
+        accessToken: token,
+        assessment: assessment,
+      );
+      if (mounted) await _openLoanSelection(token, assessment);
+    } on InvalidSessionException {
+      if (mounted) await _expireBorrowerSession(token);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not resume this offer.')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _openingBorrowerFlow = false);
+        await _loadDashboard();
       }
     }
   }
@@ -133,6 +258,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     setState(() => _openingBorrowerFlow = true);
+    var refreshDashboard = false;
     try {
       final result = await _pushBorrowerDetails(
         update: update,
@@ -144,6 +270,7 @@ class _HomeScreenState extends State<HomeScreen> {
         await _expireBorrowerSession(token);
         return;
       }
+      refreshDashboard = true;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           settings: const RouteSettings(name: '/checking'),
@@ -166,7 +293,10 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     } finally {
-      if (mounted) setState(() => _openingBorrowerFlow = false);
+      if (mounted) {
+        setState(() => _openingBorrowerFlow = false);
+        if (refreshDashboard) await _loadDashboard();
+      }
     }
   }
 
@@ -209,6 +339,8 @@ class _HomeScreenState extends State<HomeScreen> {
             offerReference: reference,
             syntheticOffer: assessment.synthetic,
             service: widget.loanQuoteService ?? _apiLoanQuoteService,
+            verificationService: _verification,
+            additionalVerificationService: _additionalVerification,
             revalidateOffer: () =>
                 (widget.eligibilityService ?? _apiEligibilityService)
                     .confirmOffer(accessToken: token, assessment: assessment),
@@ -245,13 +377,15 @@ class _HomeScreenState extends State<HomeScreen> {
       body: SafeArea(
         child: _isLoading
             ? const Center(
-                child: CircularProgressIndicator(color: ThemeConfig.primaryGreen),
+                child: CircularProgressIndicator(
+                  color: ThemeConfig.primaryGreen,
+                ),
               )
             : _errorMessage != null
-                ? _buildErrorView()
-                : _user == null
-                    ? const Center(child: Text('No user data'))
-                    : _buildContent(),
+            ? _buildErrorView()
+            : _user == null
+            ? const Center(child: Text('No user data'))
+            : _buildContent(),
       ),
     );
   }
@@ -290,174 +424,36 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildContent() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 440),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildWelcomeCard(),
-            const SizedBox(height: 32),
-            _buildActionButtons(),
-          ],
-        ),
-      ),
+    final enabled =
+        !_isSigningOut && !_openingBorrowerFlow && !_verificationOpen;
+    final token = _accessToken;
+    final canNavigate = enabled && token != null && token.isNotEmpty;
+    final assessment = _assessment;
+    final offer = assessment?.offer?.applicationReference;
+    final name = _profile?.details.fullName ?? _user?.name;
+    return BorrowerDashboard(
+      name: name == null || name.trim().isEmpty ? 'Borrower' : name.trim(),
+      loading: _dashboardLoading && assessment == null,
+      loadFailed: _dashboardFailed,
+      hasProfile: _profile != null,
+      assessment: assessment,
+      onRetry: _loadDashboard,
+      onDetails: canNavigate ? () => _openBorrowerFlow(update: false) : null,
+      onProfile: canNavigate ? () => _openBorrowerFlow(update: true) : null,
+      onSignOut: enabled ? _logout : null,
+      onLoan: canNavigate && offer != null
+          ? () => _resumeLoan(token, assessment!)
+          : null,
+      verification: offer == null
+          ? null
+          : DashboardVerification(
+              checks: _checks,
+              failed: _verificationLoadFailed,
+              onOpen: canNavigate
+                  ? () => _resumeVerification(token, offer)
+                  : null,
+            ),
     );
-  }
-
-  Widget _buildWelcomeCard() {
-    return Container(
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: ThemeConfig.cardBg,
-        borderRadius: BorderRadius.circular(ThemeConfig.radiusLarge),
-        border: Border.all(color: ThemeConfig.ruleStrong),
-        boxShadow: ThemeConfig.shadowBase,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 56,
-                height: 56,
-                decoration: BoxDecoration(
-                  color: ThemeConfig.tintGreen,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Icon(
-                  Icons.account_circle_rounded,
-                  size: 32,
-                  color: ThemeConfig.primaryGreen,
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Welcome back,',
-                      style: TextStyle(
-                        fontFamily: ThemeConfig.bodyFontFamily,
-                        fontSize: 14,
-                        color: ThemeConfig.mutedText,
-                      ),
-                    ),
-                    Text(
-                      (_user!.name?.isNotEmpty ?? false) ? _user!.name! : 'User',
-                      style: TextStyle(
-                        fontFamily: ThemeConfig.headingFontFamily,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        color: ThemeConfig.ink,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-          Divider(color: ThemeConfig.ruleStrong),
-          const SizedBox(height: 16),
-          _buildInfoRow('Mobile', _formatMobileNumber(_user!.mobileNumber)),
-          const SizedBox(height: 12),
-          if (_user!.email != null && _user!.email!.isNotEmpty)
-            _buildInfoRow('Email', _user!.email!),
-          const SizedBox(height: 12),
-          if (_user!.createdAt != null && _user!.createdAt!.isNotEmpty)
-            _buildInfoRow('Member since', _user!.createdAt!),
-        ],
-      ),
-    ).animate().fadeIn(duration: 400.ms, delay: 100.ms).slideY(begin: 0.1, end: 0, duration: 400.ms);
-  }
-
-  Widget _buildActionButtons() {
-    final actionsEnabled = !_isSigningOut && !_openingBorrowerFlow;
-    final borrowerActionsEnabled = actionsEnabled && (_accessToken?.isNotEmpty ?? false);
-    return Column(
-      children: [
-        OutlineButton(
-          title: 'Personal details',
-          onPressed: () => _openBorrowerFlow(update: false),
-          enabled: borrowerActionsEnabled,
-        ),
-        const SizedBox(height: 16),
-        ElevatedButton.icon(
-          onPressed: actionsEnabled ? _logout : null,
-          icon: const Icon(Icons.logout_rounded, size: 20),
-          label: const Text('Logout'),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: ThemeConfig.errorRed,
-            foregroundColor: Colors.white,
-            elevation: 0,
-            padding: const EdgeInsets.symmetric(vertical: 16),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(ThemeConfig.radiusButton),
-            ),
-          ),
-        ).animate().fadeIn(duration: 400.ms, delay: 300.ms).slideY(begin: 0.1, end: 0, duration: 400.ms),
-        const SizedBox(height: 16),
-        TextButton(
-          onPressed: borrowerActionsEnabled
-              ? () => _openBorrowerFlow(update: true)
-              : null,
-          style: TextButton.styleFrom(
-            foregroundColor: ThemeConfig.primaryGreen,
-            padding: const EdgeInsets.symmetric(vertical: 12),
-          ),
-          child: Text(
-            'Manage Account',
-            style: TextStyle(
-              fontFamily: ThemeConfig.bodyFontFamily,
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ).animate().fadeIn(duration: 400.ms, delay: 400.ms),
-      ],
-    );
-  }
-
-  Widget _buildInfoRow(String label, String value) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 100,
-          child: Text(
-            label,
-            style: TextStyle(
-              fontFamily: ThemeConfig.bodyFontFamily,
-              fontSize: 14,
-              color: ThemeConfig.mutedText,
-            ),
-          ),
-        ),
-        Expanded(
-          child: Text(
-            value,
-            style: TextStyle(
-              fontFamily: ThemeConfig.bodyFontFamily,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: ThemeConfig.ink,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  String _formatMobileNumber(String mobile) {
-    final digits = mobile.replaceAll(RegExp(r'\D'), '');
-    if (digits.length == 10) {
-      return '+91 ${digits.substring(0, 5)} ${digits.substring(5)}';
-    }
-    return mobile;
   }
 
   @override

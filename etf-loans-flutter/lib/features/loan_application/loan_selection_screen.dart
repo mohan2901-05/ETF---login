@@ -231,7 +231,10 @@ class _LoanSelectionScreenState extends State<LoanSelectionScreen> {
                 return LoanLoadError(
                   'We couldn’t load your loan options.',
                   onRetry: () {
-                    setState(() => _options = _loadOptions());
+                    final options = _loadOptions()..ignore();
+                    setState(() {
+                      _options = options;
+                    });
                   },
                 );
               }

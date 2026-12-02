@@ -38,6 +38,11 @@ public class EligibilityController {
         return response(eligibility.get(owner, id));
     }
 
+    @GetMapping("/current")
+    public ResponseEntity<Assessment> current(@AuthenticationPrincipal UUID owner) {
+        return response(eligibility.latestCompleted(owner));
+    }
+
     private static ResponseEntity<Assessment> response(Assessment result) {
         var response = result.state().equals("pending")
                 ? ResponseEntity.accepted().location(URI.create(PATH + "/" + result.id()))

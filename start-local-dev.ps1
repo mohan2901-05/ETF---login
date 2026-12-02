@@ -13,7 +13,9 @@ param(
     [switch]$HideOtp,
     [switch]$SyntheticAccountsOnly,
     [ValidateSet('financial-fixture', 'eligible', 'ineligible', 'failure')]
-    [string]$EligibilityScenario = 'financial-fixture'
+    [string]$EligibilityScenario = 'financial-fixture',
+    [ValidateSet('disabled', 'pass', 'fail')]
+    [string]$VerificationScenario = 'disabled'
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\local-dev-tools.ps1"
@@ -27,7 +29,9 @@ try {
             throw "The workspace backend is running but unhealthy. Check $DevData\backend.err.log and backend.out.log before stopping it."
         }
         $state = Get-Content -LiteralPath $DevState -Raw | ConvertFrom-Json
-        if ($state.providerConfiguration -ne 2 -or $state.eligibilityScenario -ine $EligibilityScenario) {
+        $previousVerification = if ($state.verificationScenario) { $state.verificationScenario } else { 'disabled' }
+        if ($state.providerConfiguration -ne 2 -or $state.eligibilityScenario -ine $EligibilityScenario -or
+            $previousVerification -ine $VerificationScenario) {
             Write-Host 'Restarting the tracked workspace backend to apply the local provider settings.'
             Stop-DevBackend $process
             $process = $null
@@ -91,6 +95,11 @@ try {
             '--etf.otp.mock-enabled=true', '--etf.demo.enabled=false', '--etf.pan.synthetic-enabled=true',
             '--etf.eligibility.synthetic-enabled=true', "--etf.eligibility.synthetic-scenario=$EligibilityScenario",
             '--etf.loan-pricing.synthetic-enabled=true')
+        if ($VerificationScenario -ne 'disabled') {
+            $arguments += @('--etf.verification.synthetic-enabled=true', "--etf.verification.synthetic-scenario=$VerificationScenario")
+        } else {
+            $arguments += '--etf.verification.synthetic-enabled=false'
+        }
         $protectedOtp = ConvertFrom-SecureString (ConvertTo-SecureString $MockOtpCode -AsPlainText -Force)
         $deadline = [DateTime]::UtcNow.AddSeconds($StartupTimeoutSeconds)
         $startupLog = Join-Path $DevData 'backend.out.log'
@@ -122,7 +131,8 @@ try {
             $healthy = $false
             if (!$process.HasExited) {
                 @{workspace=$DevRoot; pid=$process.Id; executable=$java; started=$process.StartTime.ToUniversalTime().Ticks.ToString()
-                    mockOtp=$protectedOtp; providerConfiguration=2; eligibilityScenario=$EligibilityScenario} |
+                    mockOtp=$protectedOtp; providerConfiguration=2; eligibilityScenario=$EligibilityScenario;
+                    verificationScenario=$VerificationScenario} |
                     ConvertTo-Json | Set-Content -LiteralPath $DevState
                 do {
                     if ($process.HasExited) { break }

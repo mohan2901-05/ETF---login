@@ -1,10 +1,17 @@
 import 'package:etf_loans/features/verification/verification_models.dart';
 
 class AadhaarResult {
-  const AadhaarResult(this.status, {this.lastFourDigits});
+  const AadhaarResult(
+    this.status, {
+    this.lastFourDigits,
+    this.canRetry = false,
+    this.synthetic = false,
+  });
 
   final VerificationStatus status;
   final String? lastFourDigits;
+  final bool canRetry;
+  final bool synthetic;
 
   String? get maskedAadhaar {
     final suffix = lastFourDigits;
@@ -64,11 +71,20 @@ class BankAccountDetails {
     required this.holder,
     required this.number,
     required this.ifsc,
+    this.consent = false,
   });
 
   final String holder;
   final String number;
   final String ifsc;
+  final bool consent;
+
+  static const demoHolder = 'ETF Demo Borrower';
+  static const demoNumber = '000000000123';
+  static const demoIfsc = 'TEST0000001';
+
+  bool get isDemoFixture =>
+      holder == demoHolder && number == demoNumber && ifsc == demoIfsc;
 }
 
 abstract final class VerificationInputValidation {

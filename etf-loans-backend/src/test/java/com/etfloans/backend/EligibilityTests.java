@@ -7,6 +7,7 @@ import com.etfloans.backend.repository.UserSessionsRepository;
 import com.etfloans.backend.repository.UsersRepository;
 import com.etfloans.backend.service.EligibilityProvider;
 import com.etfloans.backend.service.EligibilityService;
+import com.etfloans.backend.service.VerificationProvider;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -39,13 +40,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest(properties = {"etf.eligibility.synthetic-enabled=true", "etf.eligibility.synthetic-scenario=eligible",
-        "etf.loan-pricing.synthetic-enabled=true"})
+        "etf.loan-pricing.synthetic-enabled=true", "etf.verification.synthetic-enabled=true"})
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class EligibilityTests {
@@ -61,6 +64,113 @@ class EligibilityTests {
     @Autowired ObjectMapper json;
     @Autowired EligibilityService eligibility;
     @MockitoSpyBean EligibilityProvider provider;
+    @MockitoSpyBean VerificationProvider verification;
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "ETF_PHASE02_POSTGRES", matches = "true")
+    void verificationPersistsOnlyScopedSyntheticStatesAndSelfDeclaredAddress() throws Exception {
+        var owner = account(true);
+        var other = account(true);
+        String endpoint = verificationPath(owner);
+        String otherEndpoint = verificationPath(other);
+        mvc.perform(get(endpoint)).andExpect(status().isUnauthorized());
+        assertEquals(404, getStatus(other, endpoint));
+        mvc.perform(get(endpoint).header("Authorization", owner.bearer())).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.pan.status").value("completed"))
+                .andExpect(jsonPath("$.address.status").value("pending"));
+
+        UUID key = UUID.randomUUID();
+        var begun = attempt(owner, endpoint, "face", key, "{\"consentVersion\":1}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("pending")).andReturn();
+        String id = json.readTree(begun.getResponse().getContentAsByteArray()).path("id").asText();
+        attempt(owner, endpoint, "face", key, "{\"consentVersion\":1}").andExpect(jsonPath("$.id").value(id));
+        String finish = "/face/attempts/" + id + "/complete";
+        mvc.perform(post(otherEndpoint + finish).header("Authorization", other.bearer())).andExpect(status().isNotFound());
+        for (int replay = 0; replay < 2; replay++) {
+            mvc.perform(post(endpoint + finish).header("Authorization", owner.bearer()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("completed"));
+        }
+
+        attempt(owner, endpoint, "aadhaar", UUID.randomUUID(), "{\"consentVersion\":0}").andExpect(status().isBadRequest());
+        attempt(owner, endpoint, "aadhaar", UUID.randomUUID(), "{\"consentVersion\":1,\"aadhaar\":\"000000000000\"}")
+                .andExpect(status().isBadRequest());
+        attempt(owner, endpoint, "aadhaar", UUID.randomUUID(), "{\"consentVersion\":1}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.lastFourDigits").value("0000"));
+        mvc.perform(get(endpoint + "/aadhaar").header("Authorization", owner.bearer()))
+                .andExpect(jsonPath("$.status").value("completed"));
+        attempt(owner, endpoint, "bank", UUID.randomUUID(), "{\"consentVersion\":1,\"fixture\":\"unknown\"}")
+                .andExpect(status().isBadRequest());
+        attempt(owner, endpoint, "bank", UUID.randomUUID(), "{\"consentVersion\":1,\"fixture\":\"demo-bank-v1\"}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("completed"));
+        var address = """
+                {"street":"Demo Street","city":"Pune","state":"Maharashtra","pin":"411001",
+                "housing":"rented","employer":"Demo Employer"}
+                """;
+        for (int replay = 0; replay < 2; replay++) {
+            mvc.perform(put(endpoint + "/address").header("Authorization", owner.bearer())
+                    .contentType("application/json").content(address)).andExpect(status().isNoContent());
+        }
+        mvc.perform(get(endpoint + "/address").header("Authorization", owner.bearer()))
+                .andExpect(jsonPath("$.employer").value("Demo Employer"));
+        mvc.perform(get(endpoint).header("Authorization", owner.bearer()))
+                .andExpect(jsonPath("$.address.evidence").value("self-declared"))
+                .andExpect(jsonPath("$.bank.maskedReference").value("•••• 0123"));
+        assertEquals(3, jdbc.queryForObject("select count(*) from verification_attempts where profile_id = ?", Integer.class, owner.id()));
+        patchFinances(owner, "50001");
+        assertEquals(410, getStatus(owner, endpoint));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "ETF_PHASE02_POSTGRES", matches = "true")
+    void verificationEnforcesExpiryAndRetryLimitEvenAfterReplay() throws Exception {
+        var owner = account(true);
+        String endpoint = verificationPath(owner);
+        UUID key = UUID.randomUUID();
+        var face = attempt(owner, endpoint, "face", key, "{\"consentVersion\":1}").andReturn();
+        UUID id = UUID.fromString(json.readTree(face.getResponse().getContentAsByteArray()).path("id").asText());
+        jdbc.update("update verification_attempts set created_at = now() - interval '6 min', expires_at = now() - interval '1 min' where id = ?", id);
+        mvc.perform(post(endpoint + "/face/attempts/" + id + "/complete").header("Authorization", owner.bearer()))
+                .andExpect(jsonPath("$.status").value("failed"));
+        attempt(owner, endpoint, "face", key, "{\"consentVersion\":1}").andExpect(jsonPath("$.status").value("failed"));
+
+        doReturn(false).when(verification).complete(org.mockito.ArgumentMatchers.eq(VerificationProvider.Kind.aadhaar), any());
+        for (int count = 1; count <= 3; count++) {
+            attempt(owner, endpoint, "aadhaar", UUID.randomUUID(), "{\"consentVersion\":1}")
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("failed"))
+                    .andExpect(jsonPath("$.canRetry").value(count < 3));
+        }
+        attempt(owner, endpoint, "aadhaar", UUID.randomUUID(), "{\"consentVersion\":1}").andExpect(status().isTooManyRequests());
+    }
+
+    private String verificationPath(Account account) throws Exception {
+        return "/api/borrower/loans/offers/" + quoteOffer(account) + "/verification";
+    }
+
+    private org.springframework.test.web.servlet.ResultActions attempt(Account account, String endpoint, String kind,
+                                                                      UUID key, String body) throws Exception {
+        return mvc.perform(post(endpoint + "/" + kind + "/attempts").header("Authorization", account.bearer())
+                .header("Idempotency-Key", key.toString()).contentType("application/json").content(body));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "ETF_PHASE02_POSTGRES", matches = "true")
+    void dashboardCurrentAssessmentIsOwnedAndExpiresWithFinancialRevision() throws Exception {
+        var owner = account(true);
+        var other = account(true);
+        String endpoint = PATH + "/current";
+        mvc.perform(get(endpoint)).andExpect(status().isUnauthorized());
+        assertEquals(404, getStatus(owner, endpoint));
+        String offer = quoteOffer(owner);
+
+        mvc.perform(get(endpoint).header("Authorization", owner.bearer()))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.offer.applicationReference").value(offer));
+        assertEquals(404, getStatus(other, endpoint));
+        patchFinances(owner, "50001");
+        assertEquals(404, getStatus(owner, endpoint));
+    }
 
     @Test
     @EnabledIfEnvironmentVariable(named = "ETF_PHASE02_POSTGRES", matches = "true")

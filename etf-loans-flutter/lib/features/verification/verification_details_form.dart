@@ -56,8 +56,17 @@ class _VerificationDetailsFormState extends State<VerificationDetailsForm> {
       if (mounted)
         setState(() {
           _unavailable = issue == VerificationIssue.unavailable;
-          if (!_unavailable)
-            _error = 'We couldn’t submit your details. Please try again.';
+          _error = switch (issue) {
+            VerificationIssue.unavailable => null,
+            VerificationIssue.fixtureRequired =>
+              'Enter the sample account details shown above.',
+            VerificationIssue.checkFailed =>
+              'The synthetic account check failed. You can try again.',
+            VerificationIssue.retryLimited =>
+              'The retry limit was reached. Try again after 30 minutes.',
+            VerificationIssue.expired => 'This offer expired. Return to Home to check for a current offer.',
+            _ => 'We couldn’t submit your details. Please try again.',
+          };
         });
     } catch (_) {
       if (mounted)

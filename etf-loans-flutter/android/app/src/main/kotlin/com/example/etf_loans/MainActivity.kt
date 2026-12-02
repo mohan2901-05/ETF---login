@@ -25,6 +25,7 @@ class MainActivity : FlutterActivity() {
             val rotation = call.argument<Int>("rotation") ?: 0
             if (pixels == null || width !in 2..320 || height !in 2..320 || width % 2 != 0 ||
                 height % 2 != 0 || pixels.size != width * height || rotation !in listOf(0, 90, 180, 270)) {
+                pixels?.fill(0)
                 result.error("invalid_frame", "Camera frame format is unavailable.", null)
                 return@setMethodCallHandler
             }
@@ -32,6 +33,8 @@ class MainActivity : FlutterActivity() {
                 result.success(detect(pixels, width, height, rotation))
             } catch (_: RuntimeException) {
                 result.error("detection_failed", "Face position could not be checked.", null)
+            } finally {
+                pixels.fill(0)
             }
         }
     }
@@ -41,10 +44,16 @@ class MainActivity : FlutterActivity() {
             val value = pixels[index].toInt() and 0xff
             -0x1000000 or (value shl 16) or (value shl 8) or value
         }
-        val source = Bitmap.createBitmap(colors, width, height, Bitmap.Config.RGB_565)
-        val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-        val upright = Bitmap.createBitmap(source, 0, 0, width, height, matrix, false)
+        val source = try {
+            Bitmap.createBitmap(colors, width, height, Bitmap.Config.RGB_565)
+        } finally {
+            colors.fill(0)
+        }
+        var rotated: Bitmap? = null
         try {
+            val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+            val upright = Bitmap.createBitmap(source, 0, 0, width, height, matrix, false)
+            rotated = upright
             val faces = arrayOfNulls<FaceDetector.Face>(2)
             val detector = FaceDetector(upright.width, upright.height, faces.size)
             if (detector.findFaces(upright, faces) != 1) return null
@@ -54,7 +63,7 @@ class MainActivity : FlutterActivity() {
             return listOf(center.x.toDouble() / upright.width, center.y.toDouble() / upright.height,
                 face.eyesDistance().toDouble() / minOf(upright.width, upright.height))
         } finally {
-            if (upright !== source) upright.recycle()
+            if (rotated !== source) rotated?.recycle()
             source.recycle()
         }
     }

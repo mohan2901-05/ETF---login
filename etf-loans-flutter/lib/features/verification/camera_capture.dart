@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:camera/camera.dart';
+import 'package:etf_loans/features/verification/android_face_frame.dart';
 import 'package:etf_loans/features/verification/face_movement_challenge.dart';
 import 'package:etf_loans/features/verification/verification_models.dart';
 import 'package:etf_loans/features/verification/verification_service.dart';
@@ -20,8 +21,15 @@ class CameraFaceSession implements GuidedFaceSession {
   bool _closed = false;
   bool _capturing = false;
   bool _guidedOnly = false;
+  int _streamFrames = 0;
+  int? _challengeRotation;
   Completer<_CameraFrame?>? _frame;
-  final _challenge = FaceMovementChallenge(moveUp: Random.secure().nextBool());
+  static bool get _usesAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  final _challenge = FaceMovementChallenge(
+    moveUp: Random.secure().nextBool(),
+    requireReturnToStart: _usesAndroid,
+  );
   static const _positionChannel = MethodChannel('etf_loans/face_position');
 
   static Future<CameraFaceSession> open(
@@ -80,7 +88,11 @@ class CameraFaceSession implements GuidedFaceSession {
     if (!readyToCapture) throw VerificationIssue.facePosition;
     await _observeCapture();
     if (_closed) throw VerificationIssue.unavailable;
-    return _verify(() => _closed);
+    if (_usesAndroid)
+      _diagnose('capture accepted; requesting synthetic result');
+    final result = await _verify(() => _closed);
+    if (_usesAndroid) _diagnose('synthetic result: ${result.status.name}');
+    return result;
   }
 
   Future<void> _observeCapture() async {
@@ -114,45 +126,118 @@ class CameraFaceSession implements GuidedFaceSession {
   Future<FaceObservation> _captureFrame() async {
     if (!_controller.supportsImageStreaming())
       throw VerificationIssue.unavailable;
-    final frame = _frame = Completer<_CameraFrame?>();
-    _CameraFrame? sample;
-    try {
-      await _controller.startImageStream((image) {
-        if (!frame.isCompleted) frame.complete(_downsample(image));
-      });
-      sample = await frame.future.timeout(
-        const Duration(seconds: 4),
-        onTimeout: () => null,
-      );
-    } finally {
-      _frame = null;
-      if (!_closed && _controller.value.isStreamingImages)
-        await _controller.stopImageStream();
-    }
-    if (_closed) throw VerificationIssue.unavailable;
-    if (sample == null) throw VerificationIssue.poorCapture;
-    if (defaultTargetPlatform != TargetPlatform.android) {
+    if (!_usesAndroid) {
+      final frame = _frame = Completer<_CameraFrame?>();
+      try {
+        await _controller.startImageStream((image) {
+          if (!frame.isCompleted) frame.complete(_downsample(image));
+        });
+        final sample = await frame.future.timeout(
+          const Duration(seconds: 4),
+          onTimeout: () => null,
+        );
+        if (sample == null) throw VerificationIssue.poorCapture;
+        sample.discard();
+      } finally {
+        _frame = null;
+        if (!_closed && _controller.value.isStreamingImages)
+          await _controller.stopImageStream();
+      }
       return (detectorAvailable: false, face: null);
     }
-    final deviceRotation = switch (_controller.value.deviceOrientation) {
-      DeviceOrientation.portraitUp => 0,
-      DeviceOrientation.landscapeLeft => 90,
-      DeviceOrientation.portraitDown => 180,
-      DeviceOrientation.landscapeRight => 270,
-    };
-    final position = await _positionChannel.invokeListMethod<double>('detect', {
-      'luminance': sample.luminance,
-      'width': sample.width,
-      'height': sample.height,
-      'rotation':
-          (_controller.description.sensorOrientation + deviceRotation) % 360,
-    });
-    return (
-      detectorAvailable: true,
-      face: position == null
+
+    // Binding CameraX analysis can restart the preview pipeline. Keep the
+    // analyzer bound across the challenge and ignore its opening frames.
+    if (!_controller.value.isStreamingImages) {
+      _streamFrames = 0;
+      await _controller.startImageStream((image) {
+        final waiting = _frame;
+        if (!_closed &&
+            ++_streamFrames > 4 &&
+            waiting != null &&
+            !waiting.isCompleted) {
+          waiting.complete(_downsample(image));
+        }
+      });
+    }
+    final rotation = _rotation;
+    _checkOrientation(rotation);
+    _diagnose('sampling upright frames at rotation $rotation');
+
+    final elapsed = Stopwatch()..start();
+    const budget = Duration(seconds: 4);
+    VerificationIssue issue = VerificationIssue.facePosition;
+    FacePosition? previous;
+    for (var i = 0; i < 6 && elapsed.elapsed < budget; i++) {
+      if (i != 0) await Future<void>.delayed(const Duration(milliseconds: 90));
+      if (_closed) throw VerificationIssue.unavailable;
+      final remaining = budget - elapsed.elapsed;
+      if (remaining <= Duration.zero) break;
+      final sample = await _nextFrame(remaining);
+      if (sample == null) {
+        issue = VerificationIssue.poorCapture;
+        previous = null;
+        continue;
+      }
+      List<double>? position;
+      try {
+        if (_closed) throw VerificationIssue.unavailable;
+        _checkOrientation(rotation);
+        position = await _positionChannel
+            .invokeListMethod<double>('detect', {
+              'luminance': sample.luminance,
+              'width': sample.width,
+              'height': sample.height,
+              'rotation': rotation,
+            })
+            .timeout(budget - elapsed.elapsed);
+      } finally {
+        sample.discard();
+      }
+      if (_closed) throw VerificationIssue.unavailable;
+      _checkOrientation(rotation);
+      final face = position == null
           ? null
-          : (x: position[0], y: position[1], scale: position[2]),
-    );
+          : (x: position[0], y: position[1], scale: position[2]);
+      try {
+        _challenge.validate(face);
+      } on VerificationIssue catch (failure) {
+        issue = failure;
+        previous = null;
+        continue;
+      }
+      if (previous != null && stableFacePosition(previous, face!)) {
+        _challengeRotation = rotation;
+        return (detectorAvailable: true, face: face);
+      }
+      previous = face;
+      issue = VerificationIssue.facePosition;
+    }
+    _diagnose('check rejected: ${issue.name}');
+    throw issue;
+  }
+
+  int get _rotation => androidFrontFrameRotation(
+    _controller.description.sensorOrientation,
+    _controller.value.deviceOrientation,
+  );
+
+  void _checkOrientation(int sampleRotation) {
+    if (_rotation != sampleRotation ||
+        (_challengeRotation != null && _challengeRotation != sampleRotation)) {
+      _challenge.reset();
+      _challengeRotation = null;
+      throw VerificationIssue.orientationChanged;
+    }
+  }
+
+  Future<_CameraFrame?> _nextFrame(Duration timeout) async {
+    final frame = _frame = Completer<_CameraFrame?>();
+    try {
+      return await frame.future.timeout(timeout);
+    } finally {
+      _frame = null;
+    }
   }
 
   static _CameraFrame? _downsample(CameraImage image) {
@@ -160,27 +245,42 @@ class CameraFaceSession implements GuidedFaceSession {
       return null;
     final luminance = image.planes.first;
     final stride = luminance.bytesPerPixel ?? 1;
-    var total = 0;
-    var samples = 0;
-    for (var y = image.height ~/ 4; y < image.height * 3 ~/ 4; y += 16) {
-      for (var x = image.width ~/ 4; x < image.width * 3 ~/ 4; x += 16) {
-        final offset = y * luminance.bytesPerRow + x * stride;
-        if (offset >= luminance.bytes.length) continue;
-        total += luminance.bytes[offset];
-        samples++;
+    if (_usesAndroid) {
+      if (!usableFaceLuminance(
+        luminance.bytes,
+        image.width,
+        image.height,
+        luminance.bytesPerRow,
+        stride,
+      ))
+        return null;
+    } else {
+      var total = 0;
+      var samples = 0;
+      for (var y = image.height ~/ 4; y < image.height * 3 ~/ 4; y += 16) {
+        for (var x = image.width ~/ 4; x < image.width * 3 ~/ 4; x += 16) {
+          final offset = y * luminance.bytesPerRow + x * stride;
+          if (offset >= luminance.bytes.length) continue;
+          total += luminance.bytes[offset];
+          samples++;
+        }
       }
+      if (samples == 0 || total < 28 * samples || total > 235 * samples)
+        return null;
     }
-    if (samples == 0 || total < 28 * samples || total > 235 * samples)
-      return null;
     final longest = max(image.width, image.height);
-    final width = (image.width * 100 ~/ longest) * 2;
-    final height = (image.height * 100 ~/ longest) * 2;
+    final halfSize = _usesAndroid ? 160 : 100;
+    final width = (image.width * halfSize ~/ longest) * 2;
+    final height = (image.height * halfSize ~/ longest) * 2;
     final pixels = Uint8List(width * height);
     for (var y = 0; y < height; y++) {
       final row = (y * image.height ~/ height) * luminance.bytesPerRow;
       for (var x = 0; x < width; x++) {
         final offset = row + (x * image.width ~/ width) * stride;
-        if (offset >= luminance.bytes.length) return null;
+        if (offset >= luminance.bytes.length) {
+          pixels.fillRange(0, pixels.length, 0);
+          return null;
+        }
         pixels[y * width + x] = luminance.bytes[offset];
       }
     }
@@ -202,6 +302,10 @@ class CameraFaceSession implements GuidedFaceSession {
       // The operating system may already have detached the camera.
     }
   }
+
+  static void _diagnose(String message) {
+    if (kDebugMode) debugPrint('QA05Selfie $message');
+  }
 }
 
 class _CameraFrame {
@@ -210,4 +314,6 @@ class _CameraFrame {
   final int width;
   final int height;
   final Uint8List luminance;
+
+  void discard() => luminance.fillRange(0, luminance.length, 0);
 }

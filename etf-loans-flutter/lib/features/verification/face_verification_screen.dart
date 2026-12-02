@@ -214,12 +214,19 @@ class _LiveFaceVerificationState extends State<LiveFaceVerificationScreen>
 
   void _handleError(Object error, int operation) {
     if (!mounted || operation != _operation) return;
-    if (error == VerificationIssue.poorCapture ||
-        error == VerificationIssue.facePosition) {
+    final guidance = switch (error) {
+      VerificationIssue.poorCapture =>
+        'Move to even light, hold still and try again.',
+      VerificationIssue.facePosition => 'Keep one face visible, look straight ahead and follow the position prompt.',
+      VerificationIssue.wrongMovement =>
+        'Follow the prompted direction and hold that position while you check.',
+      VerificationIssue.returnToStart => 'Return to your starting position inside the oval and try capturing again.',
+      VerificationIssue.orientationChanged => 'Keep the phone in one orientation and start again with your face centered.',
+      _ => null,
+    };
+    if (guidance != null) {
       setState(() {
-        _captureGuidance = error == VerificationIssue.poorCapture
-            ? 'Move to even light, hold still and try again.'
-            : 'Keep one face visible, look straight ahead and follow the position prompt.';
+        _captureGuidance = guidance;
         _state = _CameraState.ready;
       });
       return;
@@ -269,9 +276,11 @@ class _LiveFaceVerificationState extends State<LiveFaceVerificationScreen>
     };
     return BorrowerPage(
       title: 'Live face check',
-      description: _state == _CameraState.ready
-          ? message
-          : 'Use your front camera for this check.',
+      description:
+          guided?.instruction ??
+          (_state == _CameraState.ready
+              ? message
+              : 'Use your front camera for this check.'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

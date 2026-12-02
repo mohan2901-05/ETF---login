@@ -1,5 +1,6 @@
 name: QA-04C ARM64 debug APK
 
+# QA-05E native selfie delivery uses the feature-branch push trigger below.
 on:
   workflow_dispatch:
   push:

@@ -73,6 +73,20 @@ jobs:
         run: |
           # Flutter 3.50.1 requires at least AGP 9.1.1 and Gradle 9.3.1.
           # Flutter supplies the launcher for the checked-in Gradle wrapper configuration.
+          export GRADLE_USER_HOME="$RUNNER_TEMP/be05-gradle"
+          mkdir -p "$GRADLE_USER_HOME/init.d"
+          # Resolve Flutter's pinned Kotlin artifacts from Central when the plugin portal omits them.
+          cat > "$GRADLE_USER_HOME/init.d/flutter-kotlin.init.gradle" <<'GRADLE'
+          gradle.beforeSettings { settings ->
+              def flutterGradle = new File(System.getenv('RUNNER_TEMP'), 'flutter/packages/flutter_tools/gradle')
+              if (settings.settingsDir.canonicalFile == flutterGradle.canonicalFile) {
+                  settings.pluginManagement.repositories {
+                      mavenCentral { content { includeGroup('org.jetbrains.kotlin') } }
+                      gradlePluginPortal()
+                  }
+              }
+          }
+          GRADLE
           test ! -e build/app/outputs/flutter-apk/app-debug.apk
           touch "$RUNNER_TEMP/apk-build-start"
           flutter build apk --debug --no-pub --target-platform=android-arm64 \

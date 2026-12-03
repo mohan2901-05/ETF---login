@@ -29,16 +29,31 @@ public class LoanAcceptanceRepository {
         this.jdbc = jdbc;
     }
 
-    public void requireIsolatedDatabase() {
+    public void requireIsolatedDatabase(boolean servicing) {
         boolean isolated = jdbc.sql("""
-                select current_database() = 'etf_be06'
-                    and current_user = 'be06_runtime'
+                select current_database() = ?
+                    and current_user = ?
                     and inet_server_addr() = '127.0.0.1'::inet
-                    and inet_server_port() = 55437
+                    and inet_server_port() = ?
                     and to_regclass('public.loan_quote_documents') is not null
                     and to_regclass('public.loan_applications') is not null
-                """).query(Boolean.class).single();
-        if (!isolated) throw new IllegalStateException("Synthetic acceptance requires the isolated BE-06 V7 database");
+                    and (not ? or (to_regclass('public.loan_reservations') is not null
+                         and to_regclass('public.synthetic_loans') is not null
+                         and to_regclass('public.loan_installments') is not null
+                         and to_regclass('public.synthetic_loan_cancellations') is not null))
+                """).params(servicing ? "etf_be07" : "etf_be06", servicing ? "be07_runtime" : "be06_runtime",
+                        servicing ? 55438 : 55437, servicing).query(Boolean.class).single();
+        if (!isolated) throw new IllegalStateException("Synthetic acceptance requires its isolated QA database");
+    }
+
+    public boolean hasReservation(UUID owner) {
+        return jdbc.sql("select exists(select 1 from loan_reservations where profile_id = ?)")
+                .param(owner).query(Boolean.class).single();
+    }
+
+    public void reserve(UUID owner, UUID application) {
+        jdbc.sql("insert into loan_reservations (profile_id, application_id) values (?, ?)")
+                .params(owner, application).update();
     }
 
     public Optional<Artifact> documents(UUID owner, UUID quote) {

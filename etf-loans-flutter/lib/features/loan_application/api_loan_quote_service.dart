@@ -5,15 +5,43 @@ import 'package:etf_loans/core/network/network_service.dart';
 import 'package:etf_loans/features/loan_application/loan_quote.dart';
 import 'package:etf_loans/features/loan_application/loan_quote_service.dart';
 import 'package:etf_loans/features/loan_application/loan_acceptance.dart';
+import 'package:etf_loans/features/loan_application/loan_servicing.dart';
 
 class ApiLoanQuoteService
-    implements PersistedLoanQuoteService, LoanAcceptanceService {
+    implements
+        PersistedLoanQuoteService,
+        LoanAcceptanceService,
+        LoanServicingService {
   const ApiLoanQuoteService(this._network);
   final NetworkService _network;
   static const _path = '/api/borrower/loans';
   static final _uuid = RegExp(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
   );
+
+  @override
+  Future<ServicingOverview> loadServicing(String token) async =>
+      ServicingOverview.fromJson(
+        _data(
+          await _network.get(
+            '$_path/servicing',
+            authToken: token,
+            requireFresh: true,
+          ),
+        ),
+      );
+
+  @override
+  Future<ServicedLoan> loadLoan(String token, String id) async =>
+      ServicedLoan.fromJson(
+        _data(
+          await _network.get(
+            '$_path/servicing/${_id(id)}',
+            authToken: token,
+            requireFresh: true,
+          ),
+        ),
+      );
 
   @override
   Future<List<LoanAmountOption>> loadOptions({

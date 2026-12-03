@@ -1,5 +1,6 @@
 import 'package:etf_loans/features/eligibility/eligibility_models.dart';
 import 'package:etf_loans/features/loan_application/loan_amount_format.dart';
+import 'package:etf_loans/features/loan_application/loan_servicing.dart';
 import 'package:etf_loans/features/verification/verification_models.dart';
 import 'package:etf_loans/theme/theme_config.dart';
 import 'package:flutter/material.dart';
@@ -16,10 +17,13 @@ class BorrowerDashboard extends StatelessWidget {
     required this.onRetry,
     required this.onDetails,
     required this.onProfile,
-    required this.onSignOut,
+    required this.onRepayments,
     this.onLoan,
-    this.onApplication,
     this.verification,
+    this.servicing,
+    this.servicingLoading = false,
+    this.servicingFailed = false,
+    this.onRetryServicing,
     super.key,
   });
 
@@ -31,10 +35,13 @@ class BorrowerDashboard extends StatelessWidget {
   final VoidCallback onRetry;
   final VoidCallback? onDetails;
   final VoidCallback? onProfile;
-  final VoidCallback? onSignOut;
+  final VoidCallback onRepayments;
   final VoidCallback? onLoan;
-  final VoidCallback? onApplication;
   final Widget? verification;
+  final ServicingOverview? servicing;
+  final bool servicingLoading;
+  final bool servicingFailed;
+  final VoidCallback? onRetryServicing;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -42,7 +49,6 @@ class BorrowerDashboard extends StatelessWidget {
       final wide = viewport.maxWidth >= 900;
       return Column(
         children: [
-          _header(wide && MediaQuery.textScalerOf(context).scale(16) < 24),
           Expanded(
             child: SingleChildScrollView(
               child: Center(
@@ -62,7 +68,22 @@ class BorrowerDashboard extends StatelessWidget {
                           'Welcome',
                           style: TextStyle(color: ThemeConfig.mutedText),
                         ),
-                        Text(name, style: _heading(wide ? 46 : 34)),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                name,
+                                style: _heading(wide ? 46 : 28),
+                              ),
+                            ),
+                            const Tooltip(
+                              message: 'Notifications are not available yet',
+                              child: ExcludeSemantics(
+                                child: Icon(Icons.notifications_none_outlined),
+                              ),
+                            ),
+                          ],
+                        ),
                         const SizedBox(height: 28),
                         if (assessment?.synthetic == true) ...[
                           const DecoratedBox(
@@ -107,71 +128,14 @@ class BorrowerDashboard extends StatelessWidget {
     },
   );
 
-  Widget _header(bool wide) => DecoratedBox(
-    decoration: const BoxDecoration(
-      border: Border(bottom: BorderSide(color: ThemeConfig.ruleLight)),
-    ),
-    child: Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1480),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: wide ? 48 : 16,
-            vertical: 12,
-          ),
-          child: Row(
-            children: [
-              Image.asset(
-                'assets/logos/logo.png',
-                width: 38,
-                height: 38,
-                excludeFromSemantics: true,
-              ),
-              const SizedBox(width: 10),
-              if (wide) ...[
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('ETF Loans', style: _heading(22)),
-                    const Text(
-                      'By Epic Taasforce',
-                      style: TextStyle(color: ThemeConfig.mutedText),
-                    ),
-                  ],
-                ),
-                const SizedBox(width: 24),
-                const Chip(
-                  label: Text('Home'),
-                  backgroundColor: ThemeConfig.tintGreen,
-                  side: BorderSide.none,
-                ),
-                if (onLoan != null)
-                  TextButton(onPressed: onLoan, child: const Text('Loans')),
-                TextButton(onPressed: onProfile, child: const Text('Profile')),
-                const Spacer(),
-                ExcludeSemantics(
-                  child: CircleAvatar(
-                    backgroundColor: ThemeConfig.primaryGreenDeep,
-                    foregroundColor: ThemeConfig.accentLime,
-                    child: Text(name.characters.first.toUpperCase()),
-                  ),
-                ),
-              ] else
-                Expanded(child: Text('ETF Loans', style: _heading(17))),
-              const SizedBox(width: 10),
-              OutlinedButton(
-                onPressed: onSignOut,
-                child: const Text('Sign out'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    ),
-  );
-
   Widget _overview(bool wide) {
-    final limit = assessment?.offer?.approvedLimitPaise;
+    final account = servicing;
+    final limit = account == null
+        ? assessment?.offer?.approvedLimitPaise
+        : account.availablePaise;
+    final approved = account?.approvedLimitPaise;
+    final reserved = account?.reservedPaise ?? 0;
+    final outstanding = account?.outstandingPrincipalPaise ?? 0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -185,12 +149,14 @@ class BorrowerDashboard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Available to borrow',
-                  style: TextStyle(color: ThemeConfig.onDeepMuted),
+                Text(
+                  account == null
+                      ? 'Current eligible limit'
+                      : 'Available to borrow',
+                  style: const TextStyle(color: ThemeConfig.onDeepMuted),
                 ),
                 const SizedBox(height: 8),
-                if (loading)
+                if (loading || (account == null && servicingLoading))
                   const LinearProgressIndicator(
                     semanticsLabel: 'Loading eligibility',
                   )
@@ -204,23 +170,51 @@ class BorrowerDashboard extends StatelessWidget {
                       color: ThemeConfig.onDeep,
                     ),
                   ),
-                if (limit != null) ...[
-                  const SizedBox(height: 16),
-                  Container(
-                    height: 7,
-                    margin: const EdgeInsets.symmetric(vertical: 6),
-                    decoration: BoxDecoration(
-                      color: ThemeConfig.onDeepMuted.withValues(alpha: .28),
+                if (account != null) ...[
+                  if (approved != null && approved > 0) ...[
+                    const SizedBox(height: 14),
+                    ClipRRect(
                       borderRadius: BorderRadius.circular(
                         ThemeConfig.radiusPill,
                       ),
+                      child: LinearProgressIndicator(
+                        value: ((reserved + outstanding) / approved).clamp(
+                          0.0,
+                          1.0,
+                        ),
+                        minHeight: 7,
+                        backgroundColor: ThemeConfig.onDeepMuted.withValues(
+                          alpha: .28,
+                        ),
+                        color: ThemeConfig.onDeepMuted,
+                        semanticsLabel: 'Credit in use',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '${formatLoanAmount(reserved + outstanding)} in use of ${formatLoanAmount(approved)}',
+                      style: const TextStyle(color: ThemeConfig.onDeepMuted),
+                    ),
+                  ],
+                  if (reserved > 0)
+                    Text(
+                      '${formatLoanAmount(reserved)} reserved for your application',
+                      style: const TextStyle(color: ThemeConfig.onDeepMuted),
+                    ),
+                  if (outstanding > 0)
+                    Text(
+                      '${formatLoanAmount(outstanding)} outstanding principal',
+                      style: const TextStyle(color: ThemeConfig.onDeepMuted),
+                    ),
+                ],
+                if (servicingFailed)
+                  TextButton(
+                    onPressed: onRetryServicing,
+                    child: const Text(
+                      'Retry loading loan balances',
+                      style: TextStyle(color: ThemeConfig.onDeep),
                     ),
                   ),
-                  const Text(
-                    'Current eligible limit',
-                    style: TextStyle(color: ThemeConfig.onDeepMuted),
-                  ),
-                ],
                 if (loadFailed)
                   TextButton(
                     onPressed: onRetry,
@@ -262,20 +256,16 @@ class BorrowerDashboard extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         child: Column(
           children: [
-            if (onApplication != null) ...[
-              _row('Submitted application', null, onApplication),
-              const Divider(color: ThemeConfig.ruleLight, height: 1),
-            ],
             if (onLoan != null) ...[
               _row(
                 'Take a new loan',
-                limit == null
-                    ? null
-                    : 'Up to ${formatLoanAmount(limit)} available',
+                limit == null ? null : 'View options for your eligible limit',
                 onLoan,
               ),
               const Divider(color: ThemeConfig.ruleLight, height: 1),
             ],
+            _row('Repayment schedule', 'View your loan activity', onRepayments),
+            const Divider(color: ThemeConfig.ruleLight, height: 1),
             _row(
               'Personal details',
               hasProfile
@@ -288,7 +278,7 @@ class BorrowerDashboard extends StatelessWidget {
             if (score != null) ...[
               const Divider(color: ThemeConfig.ruleLight, height: 1),
               _row(
-                'Credit score: ${score.value}',
+                '${assessment?.synthetic == true ? 'Synthetic credit score' : 'Credit score'}: ${score.value}',
                 checked == null
                     ? score.band
                     : 'Checked ${DateFormat('d MMM yyyy').format(checked.toLocal())}',

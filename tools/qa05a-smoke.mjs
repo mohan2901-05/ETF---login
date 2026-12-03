@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const be06 = process.argv.includes('--be06');
-const web = be06 ? 'http://127.0.0.1:7367' : 'http://127.0.0.1:7365';
-const api = be06 ? 'http://127.0.0.1:8087' : 'http://127.0.0.1:8085';
+const be07 = process.argv.includes('--be07');
+const be06 = be07 || process.argv.includes('--be06');
+const web = be07 ? 'http://127.0.0.1:7368' : be06 ? 'http://127.0.0.1:7367' : 'http://127.0.0.1:7365';
+const api = be07 ? 'http://127.0.0.1:8088' : be06 ? 'http://127.0.0.1:8087' : 'http://127.0.0.1:8085';
+const servicing = '/api/borrower/loans/servicing';
+const run = promisify(execFile);
+const operator = (...args) => run(process.env.BE06_OWNER_JAVA, ['-cp', process.env.BE06_OWNER_CLASSPATH,
+  'tools/OperateBe07.java', ...args], { timeout: 45000 });
 let accessToken;
 let checks = 0;
 
@@ -68,7 +74,13 @@ async function register(account) {
 const owner = fixtureAccount();
 await register(owner);
 assert.ok(accessToken);
-await call('/api/auth/me', 200);
+const account = await call('/api/auth/me', 200);
+if (be07) {
+  const empty = await call(servicing, 200);
+  assert.deepEqual(empty.history, []);
+  assert.equal(empty.hasExposure, false);
+  assert.equal(empty.availablePaise ?? null, null);
+}
 
 const profile = '/api/borrower/profile';
 const eligibility = '/api/borrower/eligibility/assessments';
@@ -93,10 +105,10 @@ const amount = be06 ? 5_000_000 : 1_000_000;
 const proceedsDate = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
 }).format(new Date());
-const quote = await post(`${offer}/quotes`, 200, { amountPaise: amount, months: 6 }, randomUUID());
+let quote = await post(`${offer}/quotes`, 200, { amountPaise: amount, months: 6 }, randomUUID());
 const quotePath = `/api/borrower/loans/quotes/${quote.id}`;
-const docsPath = `${quotePath}/documents`;
-const submitPath = `${quotePath}/applications`;
+let docsPath = `${quotePath}/documents`;
+let submitPath = `${quotePath}/applications`;
 let manifest;
 function consentFrom({ version, kfsSha256, agreementSha256 }) {
   return { accepted: true, version, kfsSha256, agreementSha256 };
@@ -139,18 +151,77 @@ if (be06) {
     assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
     assert.equal(createHash('sha256').update(pdf).digest('hex'), verified[`${kind}Sha256`]);
   }
-  const consent = consentFrom(verified);
+  let consent = consentFrom(verified);
   await post(submitPath, 409, { ...consent, kfsSha256: '0'.repeat(64) }, randomUUID());
-  const key = randomUUID();
-  const [first, second] = await Promise.all([post(submitPath, 200, consent, key), post(submitPath, 200, consent, key)]);
+  let key = randomUUID();
+  let first;
+  let second;
+  if (be07) {
+    const other = await post(`${offer}/quotes`, 200, { amountPaise: amount, months: 6 }, randomUUID());
+    const otherPath = `/api/borrower/loans/quotes/${other.id}`;
+    const otherConsent = consentFrom(await post(`${otherPath}/documents`, 200));
+    const otherKey = randomUUID();
+    const [original, competitor] = await Promise.all([
+      post(submitPath, [200, 409], consent, key),
+      post(`${otherPath}/applications`, [200, 409], otherConsent, otherKey),
+    ]);
+    assert.notEqual(Boolean(original?.reference), Boolean(competitor?.reference));
+    first = original?.reference ? original : competitor;
+    if (!original?.reference) {
+      quote = other;
+      docsPath = `${otherPath}/documents`;
+      submitPath = `${otherPath}/applications`;
+      consent = otherConsent;
+      key = otherKey;
+    }
+    second = await post(submitPath, 200, consent, key);
+  } else {
+    [first, second] = await Promise.all([post(submitPath, 200, consent, key), post(submitPath, 200, consent, key)]);
+  }
   assert.deepEqual(first, second);
   assert.equal(first.status, 'submitted');
   await post(submitPath, 409, consent, randomUUID());
   const path = `/api/borrower/loans/applications/${first.reference}`;
   const ownerToken = accessToken;
+  let activePath;
+  if (be07) {
+    const submitted = await call(servicing, 200);
+    assert.equal(submitted.history.length, 1);
+    assert.equal(submitted.history[0].status, 'submitted');
+    assert.equal(submitted.reservedPaise, amount);
+    assert.equal(submitted.outstandingPrincipalPaise, 0);
+    assert.equal(submitted.availablePaise, current.offer.approvedLimitPaise - amount);
+    const [activation, replay] = await Promise.all([
+      operator('activate', account.id, first.reference),
+      operator('activate', account.id, first.reference),
+    ]);
+    assert.equal(activation.stdout.trim(), replay.stdout.trim());
+    const active = await call(servicing, 200);
+    assert.equal(active.history.length, 1);
+    assert.equal(active.history[0].status, 'active');
+    assert.equal(active.reservedPaise, 0);
+    assert.equal(active.outstandingPrincipalPaise, amount);
+    assert.equal(active.availablePaise, submitted.availablePaise);
+    activePath = `${servicing}/${active.history[0].loanId}`;
+    const loan = await call(activePath, 200);
+    assert.deepEqual(loan.schedule, quote.schedule);
+    assert.equal(loan.outstandingPrincipalPaise, amount);
+    assert.equal(loan.remainingRepaymentPaise, 5_600_000);
+    assert.equal(loan.schedule.at(-1).amountPaise, 933_500);
+    await assert.rejects(operator('cancel', account.id, first.reference, 'operator_cancelled'), /No cancellable submission/);
+    const late = ['00000000-0000-0000-0000-000000060001', '00000000-0000-0000-0000-000000070002'];
+    await assert.rejects(operator('activate', ...late), /First accepted due date reached|No matching submission/);
+    const cancelled = await operator('cancel', ...late, 'missed_first_due_date');
+    const same = await operator('cancel', ...late, 'missed_first_due_date');
+    assert.equal(cancelled.stdout.trim(), same.stdout.trim());
+  }
   accessToken = undefined;
   await call(`${docsPath}/kfs`, 401);
   await register(fixtureAccount());
+  if (be07) {
+    assert.deepEqual((await call(servicing, 200)).history, []);
+    await call(activePath, 404);
+  }
   await call(`${docsPath}/kfs`, 404);
   await call(path, 404);
   await post(submitPath, 404, consent, key);
@@ -165,7 +236,7 @@ if (be06) {
     const expiryPath = `/api/borrower/loans/quotes/${expiry.id}`;
     const expiryDocs = await post(`${expiryPath}/documents`, 200);
     execFileSync(process.env.BE06_OWNER_JAVA, ['-cp', process.env.BE06_OWNER_CLASSPATH,
-      'tools/ProvisionBe06.java', 'expire-fixture', expiry.id], { stdio: 'inherit', timeout: 15000 });
+      'tools/ProvisionBe06.java', ...(be07 ? ['--be07'] : []), 'expire-fixture', expiry.id], { stdio: 'inherit', timeout: 15000 });
     await call(expiryPath, 410);
     await post(`${expiryPath}/applications`, 410, consentFrom(expiryDocs), randomUUID());
   }
@@ -179,9 +250,15 @@ if (be06) {
   await call(profile, 200, {
     method: 'PATCH', body: { employment: 'SALARIED', monthlyIncome: '61000', externalEmi: '1000' },
   });
+  if (be07) {
+    const staleLimit = await call(servicing, 200);
+    assert.equal(staleLimit.availablePaise ?? null, null);
+    assert.equal(staleLimit.outstandingPrincipalPaise, amount);
+    assert.deepEqual((await call(activePath, 200)).schedule, quote.schedule);
+  }
   await post(`${stalePath}/applications`, 410, consentFrom(staleDocs), randomUUID());
   assert.deepEqual(await post(submitPath, 200, consent, key), first);
   await call(`${docsPath}/kfs`, 200);
 }
 await call('/api/auth/logout', 200, { method: 'POST' });
-console.log(`${checks} HTTP checks passed for ${be06 ? 'BE-06 submission' : 'QA-05A verification'}.`);
+console.log(`${checks} HTTP checks passed for ${be07 ? 'BE-07 servicing' : be06 ? 'BE-06 submission' : 'QA-05A verification'}.`);

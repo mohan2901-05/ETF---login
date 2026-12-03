@@ -54,6 +54,25 @@ class AuthenticationEnvironmentTests {
     }
 
     @Test
+    void servicingRequiresBothFlagsAndExactV8Tuple() {
+        var local = runner.withPropertyValues("spring.profiles.active=local",
+                "spring.datasource.url=jdbc:postgresql://127.0.0.1:55438/etf_be07",
+                "spring.datasource.username=be07_runtime", "server.address=127.0.0.1",
+                "spring.jpa.hibernate.ddl-auto=validate", "spring.flyway.enabled=false",
+                "etf.otp.development-key=local-test-fixture-key-for-guard-only",
+                "etf.loan-servicing.synthetic-enabled=true");
+        local.run(context -> assertThat(context).hasFailed());
+        var servicing = local.withPropertyValues("etf.loan-acceptance.synthetic-enabled=true");
+        servicing.run(context -> assertThat(context).hasNotFailed());
+        servicing.withPropertyValues("spring.datasource.username=be07_operator")
+                .run(context -> assertThat(context).hasFailed());
+        servicing.withPropertyValues("spring.datasource.url=jdbc:postgresql://127.0.0.1:55437/etf_be07")
+                .run(context -> assertThat(context).hasFailed());
+        servicing.withPropertyValues("spring.profiles.active=local,production")
+                .run(context -> assertThat(context).hasFailed());
+    }
+
+    @Test
     void localRequiresAnIsolatedDatabaseAndSeparateKeyWithFlywayDisabled() {
         String key = "local-test-fixture-key-for-guard-only";
         var local = runner.withPropertyValues("spring.profiles.active=local", "etf.otp.mock-enabled=true",

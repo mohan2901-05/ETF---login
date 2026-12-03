@@ -15,6 +15,8 @@ public class AuthenticationEnvironment {
     private static final String DEVICE_DATABASE = "etf_loans_device";
     private static final String ACCEPTANCE_DATABASE = "etf_be06";
     private static final String ACCEPTANCE_URL = "jdbc:postgresql://127.0.0.1:55437/" + ACCEPTANCE_DATABASE;
+    private static final String SERVICING_DATABASE = "etf_be07";
+    private static final String SERVICING_URL = "jdbc:postgresql://127.0.0.1:55438/" + SERVICING_DATABASE;
     private static final String TEST_DATABASE = "etf_phase02_suite";
     private static final String QUOTE_TEST_DATABASE = "etf_be04_suite";
     private static final Pattern LOOPBACK = Pattern.compile("jdbc:postgresql://127\\.0\\.0\\.1:[0-9]{1,5}/([a-z0-9_]+)");
@@ -29,6 +31,11 @@ public class AuthenticationEnvironment {
         boolean test = environment.acceptsProfiles(Profiles.of("test & !local & !prod & !production"));
         boolean mock = environment.getProperty("etf.otp.mock-enabled", Boolean.class, false);
         boolean demo = environment.getProperty("etf.demo.enabled", Boolean.class, false);
+        boolean acceptance = environment.getProperty("etf.loan-acceptance.synthetic-enabled", Boolean.class, false);
+        boolean servicing = environment.getProperty("etf.loan-servicing.synthetic-enabled", Boolean.class, false);
+        if (servicing && !(local && acceptance)) {
+            throw new IllegalStateException("Synthetic servicing requires isolated local acceptance");
+        }
         String datasource = environment.getProperty("spring.datasource.url", "");
         String poolUrl = environment.getProperty("spring.datasource.hikari.jdbc-url", "");
         boolean alternateDatasource = !poolUrl.isBlank()
@@ -38,8 +45,9 @@ public class AuthenticationEnvironment {
         }
         if (local) {
             String developmentKey = environment.getProperty("etf.otp.development-key", "");
-            boolean acceptance = environment.getProperty("etf.loan-acceptance.synthetic-enabled", Boolean.class, false);
-            boolean isolated = acceptance
+            boolean isolated = servicing
+                    ? SERVICING_URL.equals(datasource) && "be07_runtime".equals(environment.getProperty("spring.datasource.username"))
+                    : acceptance
                     ? ACCEPTANCE_URL.equals(datasource) && "be06_runtime".equals(environment.getProperty("spring.datasource.username"))
                     : isolatedPostgres(datasource, DEVICE_DATABASE);
             if (alternateDatasource || !isolated
@@ -91,6 +99,7 @@ public class AuthenticationEnvironment {
         String database = URLDecoder.decode(path.substring(path.lastIndexOf('/') + 1), StandardCharsets.UTF_8);
         return DEVICE_DATABASE.equalsIgnoreCase(database) || TEST_DATABASE.equalsIgnoreCase(database)
                 || ACCEPTANCE_DATABASE.equalsIgnoreCase(database)
+                || SERVICING_DATABASE.equalsIgnoreCase(database)
                 || QUOTE_TEST_DATABASE.equalsIgnoreCase(database)
                 || "etf_phase02_migration".equalsIgnoreCase(database);
     }

@@ -4,6 +4,7 @@ import 'package:etf_loans/features/authentication/services/authentication_servic
 import 'package:etf_loans/core/network/network_service.dart';
 import 'package:etf_loans/theme/theme_config.dart';
 import 'package:etf_loans/features/authentication/models/auth_models.dart';
+import 'package:etf_loans/features/authentication/screens/borrower_account_tabs.dart';
 import 'package:etf_loans/features/authentication/screens/borrower_dashboard.dart';
 import 'package:etf_loans/core/errors/app_errors.dart';
 import 'package:etf_loans/features/eligibility/api_eligibility_service.dart';
@@ -11,14 +12,17 @@ import 'package:etf_loans/features/eligibility/eligibility_flow.dart';
 import 'package:etf_loans/features/eligibility/eligibility_models.dart';
 import 'package:etf_loans/features/eligibility/eligibility_service.dart';
 import 'package:etf_loans/features/loan_application/api_loan_quote_service.dart';
+import 'package:etf_loans/features/loan_application/loan_acceptance.dart';
 import 'package:etf_loans/features/loan_application/loan_confirmation_screen.dart';
 import 'package:etf_loans/features/loan_application/loan_quote_service.dart';
 import 'package:etf_loans/features/loan_application/loan_selection_screen.dart';
+import 'package:etf_loans/features/loan_application/loan_servicing.dart';
 import 'package:etf_loans/features/onboarding/api_borrower_service.dart';
 import 'package:etf_loans/features/onboarding/borrower_details.dart';
 import 'package:etf_loans/features/onboarding/borrower_flow.dart';
 import 'package:etf_loans/features/onboarding/borrower_service.dart';
 import 'package:etf_loans/features/verification/additional_verification_service.dart';
+import 'package:etf_loans/features/verification/additional_verification_models.dart';
 import 'package:etf_loans/features/verification/api_verification_service.dart';
 import 'package:etf_loans/features/verification/verification_checklist_screen.dart';
 import 'package:etf_loans/features/verification/verification_models.dart';
@@ -31,6 +35,8 @@ class HomeScreen extends StatefulWidget {
   final BorrowerService? borrowerService;
   final EligibilityService? eligibilityService;
   final LoanQuoteService? loanQuoteService;
+  final LoanAcceptanceService? loanAcceptanceService;
+  final LoanServicingService? loanServicingService;
   final LoanVerificationService? verificationService;
   final AdditionalVerificationService? additionalVerificationService;
   final Future<EligibilityAssessment?> Function(String token)?
@@ -42,6 +48,8 @@ class HomeScreen extends StatefulWidget {
     this.borrowerService,
     this.eligibilityService,
     this.loanQuoteService,
+    this.loanAcceptanceService,
+    this.loanServicingService,
     this.verificationService,
     this.additionalVerificationService,
     this.loadCurrentEligibility,
@@ -60,6 +68,9 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _acceptanceEnabled = bool.fromEnvironment(
     'SYNTHETIC_LOAN_ACCEPTANCE',
   );
+  static const _servicingEnabled = bool.fromEnvironment(
+    'SYNTHETIC_LOAN_SERVICING',
+  );
   late final ApiVerificationService _apiVerificationService;
   late final FlutterSecureStorage _secureStorage;
 
@@ -69,7 +80,14 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isSigningOut = false;
   bool _openingBorrowerFlow = false;
   bool _loanSelectionOpen = false;
-  bool _applicationOpening = false;
+  BorrowerTab _tab = BorrowerTab.home;
+  Future<LoanApplication?>? _latestApplication;
+  ServicingOverview? _servicing;
+  bool _servicingLoading = false;
+  bool _servicingFailed = false;
+  LoanServicingService? get _servicingService =>
+      widget.loanServicingService ??
+      (_servicingEnabled ? _apiLoanQuoteService : null);
   String? _errorMessage;
   BorrowerProfile? _profile;
   EligibilityAssessment? _assessment;
@@ -78,6 +96,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _verificationOpen = false;
   bool _verificationLoadFailed = false;
   Map<VerificationKind, VerificationCheck>? _checks;
+  AddressDetails? _address;
   LoanVerificationService get _verification =>
       widget.verificationService ?? _apiVerificationService;
   AdditionalVerificationService get _additionalVerification =>
@@ -123,12 +142,14 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _loadDashboard() async {
     final token = _accessToken;
     if (token == null || _dashboardLoading) return;
+    final servicing = _loadServicing();
     setState(() {
       _dashboardLoading = true;
       _dashboardFailed = false;
       _verificationLoadFailed = false;
       _assessment = null;
       _checks = null;
+      _address = null;
     });
     try {
       final profile = await (widget.borrowerService ?? _apiBorrowerService)
@@ -148,10 +169,19 @@ class _HomeScreenState extends State<HomeScreen> {
         if (offer != null) {
           setState(() {});
           try {
-            _checks = await _verification.loadChecklist(
+            final checks = await _verification.loadChecklist(
               accessToken: token,
               offerReference: offer,
             );
+            if (!mounted || _accessToken != token) return;
+            _checks = checks;
+            final savedAddress = _additionalVerification;
+            if (checks[VerificationKind.address]?.status ==
+                    VerificationStatus.completed &&
+                savedAddress is SavedVerificationAddress) {
+              _address = await (savedAddress as SavedVerificationAddress)
+                  .loadAddress(accessToken: token, offerReference: offer);
+            }
           } on InvalidSessionException {
             rethrow;
           } catch (_) {
@@ -165,6 +195,30 @@ class _HomeScreenState extends State<HomeScreen> {
       _dashboardFailed = true;
     } finally {
       if (mounted) setState(() => _dashboardLoading = false);
+      await servicing;
+    }
+  }
+
+  Future<void> _loadServicing() async {
+    final token = _accessToken;
+    final service = _servicingService;
+    if (token == null || service == null || _servicingLoading) return;
+    setState(() {
+      _servicingLoading = true;
+      _servicingFailed = false;
+    });
+    try {
+      final overview = await service.loadServicing(token);
+      if (mounted && _accessToken == token)
+        setState(() => _servicing = overview);
+    } on InvalidSessionException {
+      if (mounted) await _expireBorrowerSession(token);
+    } catch (_) {
+      if (mounted && _accessToken == token)
+        setState(() => _servicingFailed = true);
+    } finally {
+      if (mounted && _accessToken == token)
+        setState(() => _servicingLoading = false);
     }
   }
 
@@ -220,40 +274,67 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _openApplication(String token) async {
-    if (_applicationOpening) return;
-    setState(() => _applicationOpening = true);
-    try {
-      final application = await _apiLoanQuoteService.latest(token);
-      if (!mounted || _accessToken != token) return;
-      if (application == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('You have no submitted application.')),
-        );
-        return;
-      }
-      final navigator = Navigator.of(context);
-      await navigator.push<void>(
-        MaterialPageRoute(
-          builder: (_) => LoanConfirmationScreen(
-            application: application,
-            onBack: navigator.pop,
-          ),
+  void _selectTab(BorrowerTab tab) {
+    if (tab == _tab) return;
+    setState(() {
+      _tab = tab;
+      if (tab == BorrowerTab.loans && _servicingService == null)
+        _latestApplication = _loadLatestApplication();
+    });
+    if (tab != BorrowerTab.profile) _loadServicing();
+  }
+
+  void _openServicedLoan(String id) {
+    final token = _accessToken;
+    final service = _servicingService;
+    if (token == null || service == null) return;
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => BorrowerLoanDetail(
+          load: () async {
+            try {
+              return await service.loadLoan(token, id);
+            } on InvalidSessionException {
+              if (mounted) await _expireBorrowerSession(token);
+              return null;
+            }
+          },
         ),
-      );
+      ),
+    );
+  }
+
+  Future<LoanApplication?>? _loadLatestApplication() {
+    final token = _accessToken;
+    final service =
+        widget.loanAcceptanceService ??
+        (_acceptanceEnabled ? _apiLoanQuoteService : null);
+    if (token == null || service == null) return null;
+    return _readLatestApplication(service, token);
+  }
+
+  Future<LoanApplication?> _readLatestApplication(
+    LoanAcceptanceService service,
+    String token,
+  ) async {
+    try {
+      return await service.latest(token);
     } on InvalidSessionException {
       if (mounted) await _expireBorrowerSession(token);
-    } catch (_) {
-      if (mounted && _accessToken == token) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not load your submitted application.'),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _applicationOpening = false);
+      return null;
     }
+  }
+
+  void _openApplication(LoanApplication application) {
+    final navigator = Navigator.of(context);
+    navigator.push<void>(
+      MaterialPageRoute(
+        builder: (_) => LoanConfirmationScreen(
+          application: application,
+          onBack: navigator.pop,
+        ),
+      ),
+    );
   }
 
   Future<void> _logout() async {
@@ -366,6 +447,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final reference = assessment.offer?.applicationReference;
     if (_loanSelectionOpen ||
         _accessToken != token ||
+        (_servicingService != null &&
+            (_servicing?.hasExposure != false ||
+                _servicingFailed ||
+                _servicingLoading)) ||
         reference == null ||
         reference.trim().isEmpty) {
       return false;
@@ -473,31 +558,93 @@ class _HomeScreenState extends State<HomeScreen> {
     final assessment = _assessment;
     final offer = assessment?.offer?.applicationReference;
     final name = _profile?.details.fullName ?? _user?.name;
-    return BorrowerDashboard(
-      name: name == null || name.trim().isEmpty ? 'Borrower' : name.trim(),
-      loading: _dashboardLoading && assessment == null,
-      loadFailed: _dashboardFailed,
-      hasProfile: _profile != null,
-      assessment: assessment,
-      onRetry: _loadDashboard,
-      onDetails: canNavigate ? () => _openBorrowerFlow(update: false) : null,
-      onProfile: canNavigate ? () => _openBorrowerFlow(update: true) : null,
-      onSignOut: enabled ? _logout : null,
-      onLoan: canNavigate && offer != null
-          ? () => _resumeLoan(token, assessment!)
-          : null,
-      onApplication: _acceptanceEnabled && canNavigate && !_applicationOpening
-          ? () => _openApplication(token)
-          : null,
-      verification: offer == null
-          ? null
-          : DashboardVerification(
-              checks: _checks,
-              failed: _verificationLoadFailed,
-              onOpen: canNavigate
-                  ? () => _resumeVerification(token, offer)
-                  : null,
-            ),
+    final displayName = name == null || name.trim().isEmpty
+        ? 'Borrower'
+        : name.trim();
+    final openVerification = canNavigate && offer != null
+        ? () => _resumeVerification(token, offer)
+        : null;
+    final page = switch (_tab) {
+      BorrowerTab.loans => BorrowerLoansTab(
+        application: _latestApplication,
+        history: _servicing?.history,
+        refreshing: _servicingLoading && _servicing == null,
+        failed: _servicingFailed,
+        onRetry: _servicingService != null
+            ? _loadServicing
+            : () {
+                final latest = _loadLatestApplication();
+                setState(() {
+                  _latestApplication = latest;
+                });
+              },
+        onLimit: () => _selectTab(BorrowerTab.home),
+        onOpen: _openApplication,
+        onLoan: _openServicedLoan,
+      ),
+      BorrowerTab.profile => BorrowerProfileTab(
+        name: displayName,
+        mobile: _user!.mobileNumber,
+        profile: _profile,
+        checks: _checks,
+        address: _address,
+        loading: _dashboardLoading && _profile == null,
+        failed: _dashboardFailed && _profile == null,
+        onRetry: _loadDashboard,
+        onUpdate: canNavigate
+            ? () => _openBorrowerFlow(update: _profile != null)
+            : null,
+        onVerification: openVerification,
+        onSignOut: enabled ? _logout : null,
+      ),
+      BorrowerTab.home => BorrowerDashboard(
+        name: displayName,
+        loading: _dashboardLoading && assessment == null,
+        loadFailed: _dashboardFailed,
+        hasProfile: _profile != null,
+        assessment: assessment,
+        onRetry: _loadDashboard,
+        onDetails: canNavigate ? () => _openBorrowerFlow(update: false) : null,
+        onProfile: canNavigate ? () => _openBorrowerFlow(update: true) : null,
+        onRepayments: () => _selectTab(BorrowerTab.loans),
+        servicing: _servicingFailed ? null : _servicing,
+        servicingLoading: _servicingLoading,
+        servicingFailed: _servicingFailed,
+        onRetryServicing: _loadServicing,
+        onLoan:
+            canNavigate &&
+                offer != null &&
+                (_servicingService == null ||
+                    (_servicing?.hasExposure == false &&
+                        !_servicingLoading &&
+                        !_servicingFailed))
+            ? () => _resumeLoan(token, assessment!)
+            : null,
+        verification: offer == null
+            ? null
+            : DashboardVerification(
+                checks: _checks,
+                failed: _verificationLoadFailed,
+                onOpen: openVerification,
+              ),
+      ),
+    };
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final desktop = constraints.maxWidth >= 900;
+        final tabs = BorrowerTabBar(
+          selected: _tab,
+          onSelect: _selectTab,
+          desktop: desktop,
+        );
+        return Column(
+          children: [
+            if (desktop) tabs,
+            Expanded(child: page),
+            if (!desktop) tabs,
+          ],
+        );
+      },
     );
   }
 

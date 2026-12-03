@@ -134,6 +134,15 @@ public class EligibilityService {
         return present(row, now);
     }
 
+    /** Read the limit from the caller's servicing snapshot without locking borrower data. */
+    public Long currentApprovedLimit(UUID owner) {
+        if (provider == null) throw unavailable();
+        var profile = profiles.findById(owner).filter(BorrowerProfile::isPanVerified).orElse(null);
+        if (profile == null) return null;
+        var row = reusableResult(owner, profile.financialRevision(), Request.CURRENT_CONSENT, Instant.now());
+        return row == null ? null : row.approvedLimitPaise();
+    }
+
     /** Server-side guard for a downstream consumer of a borrower offer. */
     @Transactional
     public Offer requireOffer(UUID owner, UUID reference) {

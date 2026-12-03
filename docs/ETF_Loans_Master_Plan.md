@@ -44,14 +44,14 @@ Some entries may become dialogs or reusable views rather than standalone routes.
 | ETF-021 | Verification | Address and work | Self-declared address, employer and role persist on the existing profile and reload for editing. |
 | ETF-022 | Verification | Bank account verification | Validated sample inputs, consent, persisted synthetic status and masked fixture. |
 | ETF-023 | Loan | Choose amount and EMI plan | Authenticated options with local synthetic pricing accepted in QA-04. |
-| ETF-024 | Loan | Review and accept | Implemented quotation review accepted in QA-04. Verification and final acceptance pending. |
+| ETF-024 | Loan | Review and accept | Quotation review and the synthetic verification round-trip are integrated. Final acceptance remains gated for BE-06. |
 | ETF-025 | Loan | Expanded repayment schedule | Implemented server-calculated schedule accepted in QA-04. |
 | ETF-026 | Loan | Agreement and Key Facts Statement | Versioned text viewer implemented. Approved documents and download integration pending. |
 | ETF-027 | Loan | Loan confirmation | Design required |
-| ETF-028 | Main app | Home dashboard | Reference-led signed-in dashboard with current eligibility, verification progress and resume actions. Visual acceptance pending. |
-| ETF-029 | Main app | Loans and repayment management | Empty-state reference |
-| ETF-030 | Main app | Active loan details and EMI schedule | Design required |
-| ETF-031 | Main app | Profile | Reference available |
+| ETF-028 | Main app | Home dashboard | BE-07 tabs, current eligibility, verification and separate reserved/outstanding principal. |
+| ETF-029 | Main app | Loans and repayment management | Empty state, immutable application history and links to active loans. |
+| ETF-030 | Main app | Active loan details and EMI schedule | Persisted installment dates and paise, balances and expandable principal/interest entries. |
+| ETF-031 | Main app | Profile | Masked identifiers, borrower details, verification evidence, income update, legal links and sign-out. |
 | ETF-032 | Main app | Notifications | Reference available |
 | ETF-033 | Main app | Delete account | Reference available |
 | ETF-034 | Payments | EMI payment initiation | Design required |
@@ -309,4 +309,22 @@ Owner provisioning applied the approved V7 SQL to `etf_be06` on PostgreSQL 18.7,
 
 The user confirmed that BE-06 passed Chrome acceptance and that the team demo succeeded on 2 December 2026. QA-06A recorded 15 passing JVM tests and 61 passing PostgreSQL-backed HTTP checks. Flyway validated V1–V7, preserved the seeded V1–V6 data, and verified SELECT/INSERT-only runtime access to the new tables. Combined Android acceptance remains pending.
 
-Start BE-07 from the accepted V7 submission flow. Review lifecycle and repayment requirements and obtain approval for any schema changes before implementation.
+### BE-07 synthetic servicing and QA-07A
+
+The user approved [corrected V8 SQL, scoped grants and synthetic lifecycle](BE-07-V8-PROPOSAL.md). Only one submitted or active exposure can reserve a borrower at a time. Activation copies accepted installment terms in exact paise and retains historical ownership independently of a reservation. The operator refuses late activation without altering dates and can explicitly cancel pending submissions with permanent audit evidence and atomic reservation release. Borrower APIs expose only owner-scoped servicing reads. V1–V7 and the accepted document format are preserved.
+
+ETF-028–031 use the existing Flutter theme, Home–Loans–Profile shell, authenticated eligibility and profile data, application history and persistent installment detail. The balance uses the current offer and counts reserved or outstanding principal once. ETF-030 uses the accepted ETF-024/025 review layout as its visual basis. Payments and notifications remain in BE-08.
+
+The [QA-07A acceptance guide](BE-07-ACCEPTANCE.md) lists preparation and startup commands, ports, fixtures and manual visual checks. The focused isolated backend package passed 16 JVM tests and QA-07A passed 72 HTTP checks through the Chrome origin. On PostgreSQL 18.7, Flyway validated V1–V8, preserved V7 rows and document hashes, backfilled the outstanding legacy reservation, and verified scoped grants. A separate duplicate-owner test confirmed transaction rollback on V8. The smoke covered competing submissions, concurrent activation replay, late refusal and cancellation replay, owner isolation, exact persisted schedules and balance transfer. Flyway issued a compatibility advisory for PostgreSQL 18.7 and completed validation.
+
+The Flutter regression run passed 83 tests with one widget failure and three suite-load interruptions on Windows. The retry callback was corrected. A focused rerun passed all 19 tests across the dashboard and the three interrupted files. The 320px widget test used 1.5× text. The analyzer reported 56 diagnostics, including the installed Flutter SDK's Material deprecations. Keep manual Chrome walkthrough acceptance separate from automated results.
+
+The compiled Chrome app rendered ETF-028, ETF-029 and ETF-031 at 390px and the desktop Home at 1440px. The comparison checked the gradient credit card, empty-state action, key-value profile and location of the three tabs. The visual pass strengthened the account headings and removed link styling from the navigation labels. All four dashboard widget tests passed after that adjustment. Windows terminated the stock ink shader compiler after app compilation. Restoring the existing shader from the matching BE-06 Flutter engine restored the QA-07A bundle, and Chrome rendered the updated screens. The integrated active-loan interaction and complete manual Chrome walkthrough remain acceptance steps.
+
+### QA-07C account continuity
+
+The analyzer baseline comparison reproduced 56 diagnostics with zero errors, one pre-existing warning, 54 pre-existing infos and one BE-07 info for the Material import in `borrower_account_tabs.dart`. The pre-existing warning is in `loan_review_screen.dart`. No BE-07 error or warning required a source fix.
+
+The user reported that newly tested BE-07 functionality worked and earlier credentials failed. QA-07C identified independent V5–V8 databases and confirmed that QA-07A retained all 10 V8 accounts across restart. The user approved a protected V8 clone as the baseline for separately approved V9+ migrations. The [account continuity guide](QA-07C-ACCOUNT-CONTINUITY.md) covers the dedicated persistent target, fresh authentication and recovery policy. Earlier accounts and the V7/V8 identity conflict remain in their original environments. The user report did not specify full manual BE-07 Chrome walkthrough coverage.
+
+QA-07C database closure is verified. The protected backup restored to `etf_borrower_dev` on loopback port `55439`. All 12 durable tables matched the source across the 10 accounts, nine password hashes, borrower and servicing records, V1–V8 history and immutable documents. The clone has empty session, OTP challenge and password grant tables. The current BE-07 launcher keeps using QA-07A. Apply V9 only after approval and after explicit BE-08 target setup.

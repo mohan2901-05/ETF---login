@@ -6,6 +6,7 @@ import com.etfloans.backend.repository.LoanAcceptanceRepository;
 import com.etfloans.backend.repository.LoanAcceptanceRepository.Artifact;
 import com.etfloans.backend.repository.LoanQuotationRepository;
 import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
@@ -37,6 +38,8 @@ public class LoanAcceptanceService {
     private final LoanQuotationService loans;
     private final BorrowerVerificationService verification;
     private final LoanAcceptanceRepository acceptance;
+    @Value("${etf.loan-servicing.synthetic-enabled:false}")
+    private boolean servicing;
 
     public LoanAcceptanceService(BorrowerProfileRepository profiles, LoanQuotationRepository quotations,
                                  LoanQuotationService loans, BorrowerVerificationService verification,
@@ -50,7 +53,7 @@ public class LoanAcceptanceService {
 
     @PostConstruct
     void requireIsolatedDatabase() {
-        acceptance.requireIsolatedDatabase();
+        acceptance.requireIsolatedDatabase(servicing);
     }
 
     public Documents documents(UUID owner, UUID quoteId) {
@@ -108,9 +111,13 @@ public class LoanAcceptanceService {
         if (!submittedAt.isBefore(quote.expiresAt())) {
             throw new ResponseStatusException(HttpStatus.GONE, "This quote has expired.");
         }
+        if (servicing && acceptance.hasReservation(owner)) {
+            throw conflict("You already have an outstanding application or loan.");
+        }
         var result = new Application(UUID.randomUUID(), quoteId, quote.principalPaise(), quote.months(),
                 "submitted", submittedAt);
         acceptance.insertApplication(owner, key, fingerprint, artifact.version(), result);
+        if (servicing) acceptance.reserve(owner, result.reference());
         return result;
     }
 

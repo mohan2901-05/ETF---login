@@ -4,11 +4,12 @@ import { createServer, request } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 
 const root = resolve(process.argv[2] ?? 'etf-loans-flutter/build/web');
-if (process.argv[3] && !['--qa05a', '--be06'].includes(process.argv[3])) throw new Error('Unknown web server option.');
+if (process.argv[3] && !['--qa05a', '--be06', '--be07'].includes(process.argv[3])) throw new Error('Unknown web server option.');
 const qa05a = process.argv[3] === '--qa05a';
 const be06 = process.argv[3] === '--be06';
-const webPort = be06 ? 7367 : qa05a ? 7365 : 7360;
-const backendPort = be06 ? 8087 : qa05a ? 8085 : 8080;
+const be07 = process.argv[3] === '--be07';
+const webPort = be07 ? 7368 : be06 ? 7367 : qa05a ? 7365 : 7360;
+const backendPort = be07 ? 8088 : be06 ? 8087 : qa05a ? 8085 : 8080;
 const origin = `http://127.0.0.1:${webPort}`;
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript',

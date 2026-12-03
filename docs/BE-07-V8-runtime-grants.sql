@@ -1,0 +1,10 @@
+GRANT CONNECT ON DATABASE etf_be07 TO be07_runtime, be07_operator;
+GRANT USAGE ON SCHEMA public TO be07_runtime, be07_operator;
+GRANT SELECT, INSERT ON loan_reservations TO be07_runtime;
+GRANT SELECT ON synthetic_loans, loan_installments TO be07_runtime;
+GRANT SELECT ON synthetic_loan_cancellations TO be07_runtime;
+GRANT SELECT ON loan_reservations, synthetic_loans, loan_installments TO be07_operator;
+GRANT SELECT (id, profile_id, quote_id, submitted_at) ON loan_applications TO be07_operator;
+GRANT SELECT (id, profile_id, principal_paise, tenure_months, quote_terms) ON loan_quotations TO be07_operator;
+GRANT INSERT ON synthetic_loans, loan_installments TO be07_operator;
+GRANT EXECUTE ON FUNCTION cancel_synthetic_application(UUID, UUID, TEXT) TO be07_operator;

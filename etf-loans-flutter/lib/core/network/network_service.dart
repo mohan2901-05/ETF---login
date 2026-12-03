@@ -48,6 +48,17 @@ class NetworkService {
     return _handleResponse(response);
   }
 
+  Future<http.Response> getPdf(String endpoint, String token) => _send(
+    () => _client.get(
+      Uri.parse('${Constants.baseUrl}$endpoint'),
+      headers: {
+        'Accept': 'application/pdf',
+        'Authorization': 'Bearer $token',
+        'Cache-Control': 'no-cache, no-store',
+      },
+    ),
+  );
+
   Future<Map<String, dynamic>> patch(
     String endpoint, {
     required Map<String, dynamic> body,

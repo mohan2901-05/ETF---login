@@ -36,6 +36,24 @@ class AuthenticationEnvironmentTests {
     }
 
     @Test
+    void acceptanceRequiresTheDedicatedRuntimeAndExplicitLocalOptIn() {
+        String url = "spring.datasource.url=jdbc:postgresql://127.0.0.1:55437/etf_be06";
+        var local = runner.withPropertyValues("spring.profiles.active=local", url,
+                "spring.datasource.username=be06_runtime", "server.address=127.0.0.1",
+                "spring.jpa.hibernate.ddl-auto=validate", "spring.flyway.enabled=false",
+                "etf.otp.development-key=local-test-fixture-key-for-guard-only");
+        local.run(context -> assertThat(context).hasFailed());
+        var acceptance = local.withPropertyValues("etf.loan-acceptance.synthetic-enabled=true");
+        acceptance.run(context -> assertThat(context).hasNotFailed());
+        acceptance.withPropertyValues("spring.datasource.username=be06_owner")
+                .run(context -> assertThat(context).hasFailed());
+        acceptance.withPropertyValues("spring.datasource.url=jdbc:postgresql://127.0.0.1:55435/etf_loans_device")
+                .run(context -> assertThat(context).hasFailed());
+        runner.withPropertyValues("spring.profiles.active=prod", url)
+                .run(context -> assertThat(context).hasFailed());
+    }
+
+    @Test
     void localRequiresAnIsolatedDatabaseAndSeparateKeyWithFlywayDisabled() {
         String key = "local-test-fixture-key-for-guard-only";
         var local = runner.withPropertyValues("spring.profiles.active=local", "etf.otp.mock-enabled=true",

@@ -32,6 +32,11 @@ public class LoanQuotationRepository {
         return find("where profile_id = ? and idempotency_key = ?", owner, key);
     }
 
+    public Instant createdAt(UUID owner, UUID quote) {
+        return jdbc.queryForObject("select created_at from loan_quotations where profile_id = ? and id = ?",
+                (rs, row) -> rs.getObject(1, OffsetDateTime.class).toInstant(), owner, quote);
+    }
+
     private Optional<Stored> find(String predicate, UUID owner, Object value) {
         return jdbc.query("select assessment_id, financial_revision, expires_at, quote_terms from loan_quotations " + predicate,
                 (rs, row) -> new Stored(rs.getObject("assessment_id", UUID.class),

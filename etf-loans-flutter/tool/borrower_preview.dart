@@ -149,6 +149,7 @@ class _PreviewMenuState extends State<_PreviewMenu> {
         accessToken: _session,
         offerReference: _offer,
         service: fixture,
+        syntheticOffer: true,
         onSessionExpired: () {},
       ),
       '024 Loan review': () => LoanReviewScreen(
@@ -226,7 +227,8 @@ final _quote = LoanQuote(
   netProceedsPaise: 5000000,
   regularEmiPaise: 933300,
   finalEmiPaise: 933500,
-  apr: '40.05%',
+  apr: 'Unavailable for synthetic pricing',
+  interestRate: '2% per month, flat',
   firstDueDate: DateTime(2027, 1, 5),
   schedule: [
     for (var n = 1; n <= 6; n++)
@@ -345,7 +347,22 @@ class _Fixtures
     ),
     LoanAmountOption(
       amountPaise: 5000000,
-      plans: [LoanPlan(months: 6, emiPaise: 933300)],
+      plans: [
+        LoanPlan(
+          months: 3,
+          emiPaise: 1766600,
+          monthlyFlatRatePercent: 2,
+          affordabilityNote: 'Exceeds your affordable monthly payment.',
+        ),
+        LoanPlan(
+          months: 6,
+          emiPaise: 933300,
+          monthlyFlatRatePercent: 2,
+          totalInterestPaise: 600000,
+          totalRepaymentPaise: 5600000,
+          finalEmiPaise: 933500,
+        ),
+      ],
     ),
   ], unavailable: const LoanQuoteUnavailable());
   @override
@@ -367,8 +384,20 @@ class _Fixtures
     VerificationKind.face: VerificationCheck(
       VerificationStatus.pending,
       canStart: true,
+      evidence: 'synthetic',
     ),
-    VerificationKind.aadhaar: VerificationCheck(VerificationStatus.failed),
+    VerificationKind.aadhaar: VerificationCheck(
+      VerificationStatus.failed,
+      evidence: 'synthetic',
+    ),
+    VerificationKind.address: VerificationCheck(
+      VerificationStatus.completed,
+      evidence: 'self-declared',
+    ),
+    VerificationKind.bank: VerificationCheck(
+      VerificationStatus.pending,
+      evidence: 'synthetic',
+    ),
   });
   @override
   Future<FaceVerificationSession> openFaceSession({

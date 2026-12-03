@@ -11,6 +11,7 @@ import 'package:etf_loans/features/eligibility/eligibility_flow.dart';
 import 'package:etf_loans/features/eligibility/eligibility_models.dart';
 import 'package:etf_loans/features/eligibility/eligibility_service.dart';
 import 'package:etf_loans/features/loan_application/api_loan_quote_service.dart';
+import 'package:etf_loans/features/loan_application/loan_confirmation_screen.dart';
 import 'package:etf_loans/features/loan_application/loan_quote_service.dart';
 import 'package:etf_loans/features/loan_application/loan_selection_screen.dart';
 import 'package:etf_loans/features/onboarding/api_borrower_service.dart';
@@ -55,7 +56,10 @@ class _HomeScreenState extends State<HomeScreen> {
   late final AuthenticationService _authService;
   late final BorrowerService _apiBorrowerService;
   late final ApiEligibilityService _apiEligibilityService;
-  late final LoanQuoteService _apiLoanQuoteService;
+  late final ApiLoanQuoteService _apiLoanQuoteService;
+  static const _acceptanceEnabled = bool.fromEnvironment(
+    'SYNTHETIC_LOAN_ACCEPTANCE',
+  );
   late final ApiVerificationService _apiVerificationService;
   late final FlutterSecureStorage _secureStorage;
 
@@ -65,6 +69,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isSigningOut = false;
   bool _openingBorrowerFlow = false;
   bool _loanSelectionOpen = false;
+  bool _applicationOpening = false;
   String? _errorMessage;
   BorrowerProfile? _profile;
   EligibilityAssessment? _assessment;
@@ -215,6 +220,42 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _openApplication(String token) async {
+    if (_applicationOpening) return;
+    setState(() => _applicationOpening = true);
+    try {
+      final application = await _apiLoanQuoteService.latest(token);
+      if (!mounted || _accessToken != token) return;
+      if (application == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('You have no submitted application.')),
+        );
+        return;
+      }
+      final navigator = Navigator.of(context);
+      await navigator.push<void>(
+        MaterialPageRoute(
+          builder: (_) => LoanConfirmationScreen(
+            application: application,
+            onBack: navigator.pop,
+          ),
+        ),
+      );
+    } on InvalidSessionException {
+      if (mounted) await _expireBorrowerSession(token);
+    } catch (_) {
+      if (mounted && _accessToken == token) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not load your submitted application.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _applicationOpening = false);
+    }
+  }
+
   Future<void> _logout() async {
     if (_isSigningOut) return;
     setState(() => _isSigningOut = true);
@@ -339,6 +380,7 @@ class _HomeScreenState extends State<HomeScreen> {
             offerReference: reference,
             syntheticOffer: assessment.synthetic,
             service: widget.loanQuoteService ?? _apiLoanQuoteService,
+            acceptanceService: _acceptanceEnabled ? _apiLoanQuoteService : null,
             verificationService: _verification,
             additionalVerificationService: _additionalVerification,
             revalidateOffer: () =>
@@ -443,6 +485,9 @@ class _HomeScreenState extends State<HomeScreen> {
       onSignOut: enabled ? _logout : null,
       onLoan: canNavigate && offer != null
           ? () => _resumeLoan(token, assessment!)
+          : null,
+      onApplication: _acceptanceEnabled && canNavigate && !_applicationOpening
+          ? () => _openApplication(token)
           : null,
       verification: offer == null
           ? null

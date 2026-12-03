@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:etf_loans/core/errors/app_errors.dart';
+import 'package:etf_loans/features/loan_application/loan_acceptance.dart';
 import 'package:etf_loans/features/loan_application/loan_quote.dart';
 import 'package:etf_loans/features/loan_application/loan_quote_service.dart';
 import 'package:etf_loans/features/loan_application/loan_selection_screen.dart';
@@ -9,6 +11,27 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('verified terms require consent before showing ETF-027', (
+    tester,
+  ) async {
+    final acceptance = _AcceptanceFixture();
+    await _open(tester, _PersistedService(), acceptance: acceptance);
+      await tester.pumpAndSettle();
+    await _tap(tester, '6 months');
+    await _tap(tester, 'Review quote');
+    expect(find.text('48.43%'), findsOneWidget);
+    final submit = find.widgetWithText(ElevatedButton, 'Submit application');
+    expect(tester.widget<ElevatedButton>(submit).onPressed, isNull);
+    await _tap(
+      tester,
+      'I have read the loan agreement and Key Facts Statement.',
+    );
+    await _tap(tester, 'Submit application');
+    expect(acceptance.submissions, 1);
+    expect(find.text('Application submitted'), findsOneWidget);
+    expect(find.text('fixture-reference'), findsOneWidget);
+  });
+
   testWidgets('blank offer does not request loan options', (tester) async {
     final service = _SyntheticService();
     await _open(tester, service, reference: ' ');
@@ -50,14 +73,21 @@ void main() {
 
       for (final (action, result) in [
         ('View repayment schedule', 'Installment 6'),
-        ('Loan agreement', 'Version synthetic-agreement-v1'),
-        ('Key Facts Statement', 'Version synthetic-kfs-v1'),
+        ('Disclosure details', 'Version synthetic-kfs-v1'),
       ]) {
         await _tap(tester, action);
         expect(find.text(result), findsOneWidget);
-        await tester.pageBack();
-        await tester.pumpAndSettle();
+        await _tap(tester, action);
       }
+      await _tap(tester, 'Loan agreement');
+      expect(find.text('Version synthetic-agreement-v1'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, 'Download PDF'))
+            .onPressed,
+        isNull,
+      );
+      await _tap(tester, 'Done');
       await _tap(
         tester,
         'I have read the loan agreement and Key Facts Statement.',
@@ -94,6 +124,23 @@ void main() {
       findsOneWidget,
     );
     expect(find.byType(CheckboxListTile), findsNothing);
+  });
+
+  testWidgets('typed amounts must match a server option before review', (
+    tester,
+  ) async {
+    final service = _SyntheticService();
+    await _open(tester, service);
+    await tester.pumpAndSettle();
+    await _tap(tester, '6 months');
+    final amount = find.byType(TextField);
+    await tester.enterText(amount, '49,999');
+    await tester.pumpAndSettle();
+    final review = find.widgetWithText(ElevatedButton, 'Review quote');
+    expect(tester.widget<ElevatedButton>(review).onPressed, isNull);
+    await tester.enterText(amount, '50,000.00');
+    await tester.pumpAndSettle();
+    expect(tester.widget<ElevatedButton>(review).onPressed, isNotNull);
   });
 
   testWidgets(
@@ -243,10 +290,56 @@ class _PersistedService extends _SyntheticService
   }
 }
 
+class _AcceptanceFixture implements LoanAcceptanceService {
+  int submissions = 0;
+
+  @override
+  Future<LoanDocuments> documents(String token, String quote) async =>
+      const LoanDocuments(
+        version: 'test-policy',
+        kfsSha256: 'kfs-digest',
+        agreementSha256: 'agreement-digest',
+        aprPercent: 48.43,
+        verificationComplete: true,
+      );
+
+  @override
+  Future<Uint8List> download(String token, String quote, LoanDocument type) =>
+      throw UnimplementedError();
+
+  @override
+  Future<LoanApplication?> latest(String token) async => null;
+
+  @override
+  Future<LoanApplication> submit(
+    String token,
+    String quote,
+    String key,
+    LoanDocuments documents,
+  ) async {
+    submissions++;
+    expect(token, 'synthetic-session');
+    expect(quote, 'persisted-quote');
+    expect(key, isNotEmpty);
+    expect(
+      (documents.version, documents.kfsSha256, documents.agreementSha256),
+      ('test-policy', 'kfs-digest', 'agreement-digest'),
+    );
+    return LoanApplication(
+      reference: 'fixture-reference',
+      quoteId: quote,
+      principalPaise: 5000000,
+      months: 6,
+      submittedAt: DateTime.utc(2026, 12, 2),
+    );
+  }
+}
+
 Future<void> _open(
   WidgetTester tester,
   LoanQuoteService service, {
   String reference = 'synthetic-offer',
+  LoanAcceptanceService? acceptance,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -255,6 +348,7 @@ Future<void> _open(
         accessToken: 'synthetic-session',
         offerReference: reference,
         service: service,
+        acceptanceService: acceptance,
         onSessionExpired: () {},
       ),
     ),
@@ -262,7 +356,9 @@ Future<void> _open(
 }
 
 Future<void> _tap(WidgetTester tester, String text) async {
-  final finder = find.text(text);
+  final label = find.text(text);
+  final chip = find.ancestor(of: label, matching: find.byType(ChoiceChip));
+  final finder = chip.evaluate().isEmpty ? label : chip;
   await tester.ensureVisible(finder);
   await tester.tap(finder);
   await tester.pumpAndSettle();

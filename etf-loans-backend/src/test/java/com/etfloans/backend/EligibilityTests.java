@@ -184,6 +184,11 @@ class EligibilityTests {
         mvc.perform(get(endpoint + "/options").header("Authorization", owner.bearer()))
                 .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.options[0].amountPaise").value(1_000_000))
+                .andExpect(jsonPath("$.options[4].plans[1].monthlyFlatRatePercent").value(2))
+                .andExpect(jsonPath("$.options[4].plans[1].emiPaise").value(933_300))
+                .andExpect(jsonPath("$.options[4].plans[1].totalInterestPaise").value(600_000))
+                .andExpect(jsonPath("$.options[4].plans[1].totalRepaymentPaise").value(5_600_000))
+                .andExpect(jsonPath("$.options[4].plans[1].finalEmiPaise").value(933_500))
                 .andExpect(jsonPath("$.options[14].amountPaise").value(14_100_025))
                 .andExpect(jsonPath("$.options[14].plans[0].affordabilityNote").isString());
         quoteRequest(foreign, endpoint, "quote-key", 5_000_000, 6).andExpect(status().isNotFound());

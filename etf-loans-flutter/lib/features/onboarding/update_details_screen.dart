@@ -4,6 +4,7 @@ import 'package:etf_loans/features/onboarding/borrower_details.dart';
 import 'package:etf_loans/features/onboarding/borrower_form_widgets.dart';
 import 'package:etf_loans/features/onboarding/borrower_service.dart';
 import 'package:etf_loans/shared/widgets/brand_card.dart';
+import 'package:etf_loans/shared/widgets/borrower_detail_row.dart';
 import 'package:etf_loans/shared/widgets/custom_widgets.dart';
 
 class UpdateDetailsScreen extends StatefulWidget {
@@ -73,10 +74,11 @@ class _UpdateDetailsScreenState extends State<UpdateDetailsScreen> {
     final details = profile?.details;
     final birthDate = details == null
         ? null
-        : MaterialLocalizations.of(context).formatFullDate(details.dateOfBirth);
+        : formatBorrowerDate(details.dateOfBirth);
 
     return BorrowerPage(
       title: 'Update details',
+      referenceHeader: true,
       description: 'Update your income and other EMIs to recheck eligibility. Your current loans stay the same.',
       submitting: _submitting,
       child: Form(
@@ -104,45 +106,31 @@ class _UpdateDetailsScreenState extends State<UpdateDetailsScreen> {
                       style: typography.titleMedium,
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Name, PAN and date of birth are read-only.',
-                    style: typography.bodyMedium,
-                  ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 8),
                   for (final (label, value) in <(String, String?)>[
                     ('Full name', details?.fullName),
                     ('PAN', profile?.maskedPan),
                     ('Date of birth', birthDate),
-                  ]) ...[
-                    Text(label, style: typography.labelLarge),
-                    Text(value ?? 'Unavailable', style: typography.bodyMedium),
-                    const SizedBox(height: 12),
-                  ],
+                  ])
+                    BorrowerDetailRow(label, value ?? 'Unavailable'),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Name, PAN and date of birth are read-only.',
+                    style: typography.bodySmall,
+                  ),
                 ],
               ),
             ),
             const SizedBox(height: 16),
-            BrandCard(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Semantics(
-                    header: true,
-                    child: Text(
-                      'Income and expenses',
-                      style: typography.titleMedium,
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  FinanceFields(
-                    key: _finances,
-                    initial: details?.finances,
-                    enabled: !_submitting,
-                  ),
-                ],
-              ),
+            FinanceFields(
+              key: _finances,
+              initial: details?.finances,
+              enabled: !_submitting,
+              segmented: true,
+            ),
+            const SizedBox(height: 16),
+            const BorrowerNotice(
+              'After saving, you can give consent to recheck your limit.',
             ),
             if (_error case final error?) ...[
               const SizedBox(height: 16),
@@ -153,6 +141,10 @@ class _UpdateDetailsScreenState extends State<UpdateDetailsScreen> {
               title: 'Save and recheck eligibility',
               isLoading: _submitting,
               onPressed: _save,
+            ),
+            TextButton(
+              onPressed: _submitting ? null : () => Navigator.maybePop(context),
+              child: const Text('Cancel'),
             ),
           ],
         ),

@@ -187,6 +187,7 @@ class _VerificationChecklistScreenState
   @override
   Widget build(BuildContext context) => BorrowerPage(
     title: 'Loan verification checklist',
+    referenceHeader: true,
     description: 'Review the identity and account checks for this offer.',
     child: FutureBuilder<Map<VerificationKind, VerificationCheck>>(
       future: _checklist,
@@ -217,20 +218,28 @@ class _VerificationChecklistScreenState
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
               child: Column(
                 children: [
-                  for (final kind in VerificationKind.values)
+                  for (final (index, kind)
+                      in VerificationKind.values.indexed) ...[
+                    if (index > 0)
+                      const Divider(height: 1, color: ThemeConfig.ruleLight),
                     _checkRow(kind, statuses[kind]),
+                  ],
                 ],
               ),
             ),
             const SizedBox(height: 18),
+            if (statuses.isNotEmpty)
+              const BorrowerNotice(
+                'Checks apply to this offer. Address and work details are self-declared.',
+              ),
             if (!snapshot.hasError)
               TextButton(
                 onPressed: _refresh,
                 child: const Text('Refresh status'),
               ),
-            OutlineButton(
-              title: widget.returnLabel,
+            TextButton(
               onPressed: () => Navigator.of(context).pop(),
+              child: Text(widget.returnLabel),
             ),
           ],
         );
@@ -264,9 +273,12 @@ class _VerificationChecklistScreenState
       _ => status.label,
     };
     final (icon, color) = switch (status) {
-      VerificationStatus.pending => (Icons.schedule, ThemeConfig.mutedText),
+      VerificationStatus.pending => (
+        Icons.radio_button_unchecked,
+        ThemeConfig.mutedText,
+      ),
       VerificationStatus.completed => (
-        Icons.check_circle_outline,
+        Icons.check_circle,
         ThemeConfig.primaryGreen,
       ),
       VerificationStatus.failed => (Icons.error_outline, ThemeConfig.errorRed),
@@ -279,8 +291,26 @@ class _VerificationChecklistScreenState
       contentPadding: EdgeInsets.zero,
       leading: Icon(icon, color: color),
       title: Text(kind.label),
-      subtitle: Text(label),
-      trailing: enabled || canReview ? const Icon(Icons.chevron_right) : null,
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label),
+          if (status != VerificationStatus.completed &&
+              check?.evidence == 'synthetic')
+            const Text('Synthetic check'),
+        ],
+      ),
+      trailing: enabled || canReview
+          ? TextButton(
+              style: TextButton.styleFrom(
+                backgroundColor: ThemeConfig.tintGreen,
+                foregroundColor: ThemeConfig.primaryGreenMid,
+                minimumSize: const Size(48, 48),
+              ),
+              onPressed: () => _open(kind, check),
+              child: Text(canReview ? 'View' : 'Start'),
+            )
+          : null,
       onTap: enabled || canReview ? () => _open(kind, check) : null,
     );
   }

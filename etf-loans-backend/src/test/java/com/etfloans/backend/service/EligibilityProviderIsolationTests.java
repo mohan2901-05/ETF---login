@@ -55,6 +55,23 @@ class EligibilityProviderIsolationTests {
     }
 
     @Test
+    void versionedScoresDoNotChangeFinancialEligibility() {
+        var input = input("42000", "1000");
+        var timeout = Duration.ofSeconds(1);
+        var original = new SyntheticEligibilityProvider("financial-fixture", "legacy-699").assess(input, timeout);
+        var alternate = new SyntheticEligibilityProvider("financial-fixture", "alternate-742").assess(input, timeout);
+        var unavailable = new SyntheticEligibilityProvider("financial-fixture", "unavailable").assess(input, timeout);
+        assertEquals(699, original.creditScore().value());
+        assertEquals(742, alternate.creditScore().value());
+        assertNull(unavailable.creditScore());
+        for (var result : new EligibilityProvider.Result[]{alternate, unavailable}) {
+            assertEquals(original.approvedLimitPaise(), result.approvedLimitPaise());
+            assertEquals(original.affordableMonthlyEmiPaise(), result.affordableMonthlyEmiPaise());
+            assertEquals(original.decision(), result.decision());
+        }
+    }
+
+    @Test
     void financialFixtureCalculatesUnlistedAndBoundaryAmountsInPaise() {
         var provider = new SyntheticEligibilityProvider("financial-fixture");
         var timeout = Duration.ofSeconds(1);

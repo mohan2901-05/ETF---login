@@ -1,12 +1,14 @@
 import 'package:etf_loans/core/errors/app_errors.dart';
 import 'package:etf_loans/features/eligibility/eligibility_service.dart';
 import 'package:etf_loans/features/loan_application/loan_amount_format.dart';
+import 'package:etf_loans/features/loan_application/loan_acceptance.dart';
 import 'package:etf_loans/features/loan_application/loan_load_widgets.dart';
 import 'package:etf_loans/features/loan_application/loan_quote.dart';
 import 'package:etf_loans/features/loan_application/loan_quote_service.dart';
 import 'package:etf_loans/features/loan_application/loan_review_screen.dart';
 import 'package:etf_loans/features/onboarding/borrower_form_widgets.dart';
 import 'package:etf_loans/shared/widgets/brand_card.dart';
+import 'package:etf_loans/shared/widgets/borrower_detail_row.dart';
 import 'package:etf_loans/shared/widgets/custom_widgets.dart';
 import 'package:etf_loans/theme/theme_config.dart';
 import 'package:etf_loans/features/verification/verification_checklist_screen.dart';
@@ -27,6 +29,7 @@ class LoanSelectionScreen extends StatefulWidget {
     this.additionalVerificationService,
     this.syntheticOffer = false,
     this.revalidateOffer,
+    this.acceptanceService,
     super.key,
   });
 
@@ -38,6 +41,7 @@ class LoanSelectionScreen extends StatefulWidget {
   final AdditionalVerificationService? additionalVerificationService;
   final bool syntheticOffer;
   final Future<void> Function()? revalidateOffer;
+  final LoanAcceptanceService? acceptanceService;
 
   @override
   State<LoanSelectionScreen> createState() => _LoanSelectionScreenState();
@@ -46,6 +50,8 @@ class LoanSelectionScreen extends StatefulWidget {
 class _LoanSelectionScreenState extends State<LoanSelectionScreen> {
   late Future<List<LoanAmountOption>> _options = _loadOptions();
   int? _amountPaise;
+  TextEditingController? _amountEditor;
+  bool _invalidAmount = false;
   int? _months;
   bool _reviewOpen = false;
   bool _validatingOffer = false;
@@ -88,6 +94,7 @@ class _LoanSelectionScreenState extends State<LoanSelectionScreen> {
 
   @override
   void dispose() {
+    _amountEditor?.dispose();
     _offerLifecycle?.dispose();
     super.dispose();
   }
@@ -120,8 +127,9 @@ class _LoanSelectionScreenState extends State<LoanSelectionScreen> {
   }
 
   void _selectAmount(int amountPaise) {
-    if (_amountPaise == amountPaise) return;
     setState(() {
+      _invalidAmount = false;
+      if (_amountPaise == amountPaise) return;
       _amountPaise = amountPaise;
       _months = null;
     });
@@ -162,6 +170,8 @@ class _LoanSelectionScreenState extends State<LoanSelectionScreen> {
           settings: const RouteSettings(name: '/review'),
           builder: (reviewContext) => LoanReviewScreen(
             onSessionExpired: widget.onSessionExpired,
+            acceptance: widget.acceptanceService,
+            accessToken: widget.accessToken,
             openVerification: () async {
               if (ModalRoute.isCurrentOf(reviewContext) != true) return;
               await Navigator.of(reviewContext).push<void>(
@@ -198,7 +208,8 @@ class _LoanSelectionScreenState extends State<LoanSelectionScreen> {
 
   @override
   Widget build(BuildContext context) => BorrowerPage(
-    title: 'Choose amount and EMI',
+    title: 'Choose your loan',
+    referenceHeader: true,
     description: widget.syntheticOffer
         ? 'Synthetic development offer'
         : 'Select a loan amount and repayment term from your offer.',
@@ -243,6 +254,78 @@ class _LoanSelectionScreenState extends State<LoanSelectionScreen> {
           ),
   );
 
+  Widget _planChoice(BuildContext context, LoanPlan plan, bool selected) {
+    final text = Theme.of(context).textTheme;
+    final active = selected && !_invalidAmount;
+    final label = Row(
+      children: [
+        Icon(
+          active ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+          color: active ? ThemeConfig.primaryGreenMid : ThemeConfig.mutedText,
+          size: 18,
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('${plan.months} months', style: text.labelLarge),
+              if (plan.monthlyFlatRatePercent case final rate?)
+                Text('$rate% a month, flat', style: text.bodySmall),
+              if (plan.affordabilityNote case final note?)
+                Text(note, style: text.bodySmall),
+            ],
+          ),
+        ),
+        if (plan.emiPaise case final emi?) ...[
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              '${formatLoanAmount(emi)} a month',
+              style: text.labelLarge,
+              textAlign: TextAlign.end,
+            ),
+          ),
+        ],
+      ],
+    );
+    if (plan.affordabilityNote != null) {
+      return Semantics(
+        enabled: false,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: ThemeConfig.cardBg,
+            borderRadius: BorderRadius.circular(ThemeConfig.radiusBase),
+            border: Border.all(color: ThemeConfig.ruleLight),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: label,
+          ),
+        ),
+      );
+    }
+    return ChoiceChip(
+      label: label,
+      selected: active,
+      showCheckmark: false,
+      visualDensity: VisualDensity.standard,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
+      backgroundColor: ThemeConfig.cardBg,
+      selectedColor: ThemeConfig.tintGreen,
+      side: BorderSide(
+        color: active ? ThemeConfig.primaryGreenMid : ThemeConfig.ruleStrong,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(ThemeConfig.radiusBase),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+      onSelected: _invalidAmount
+          ? null
+          : (_) => setState(() => _months = plan.months),
+    );
+  }
+
   Widget _selection(BuildContext context, List<LoanAmountOption> options) {
     final typography = Theme.of(context).textTheme;
     final selectedAmount = options.indexWhere(
@@ -250,178 +333,129 @@ class _LoanSelectionScreenState extends State<LoanSelectionScreen> {
     );
     final index = selectedAmount < 0 ? 0 : selectedAmount;
     final option = options[index];
+    _amountPaise ??= option.amountPaise;
     final selectedPlan = option.plans.indexWhere(
       (plan) => plan.months == _months,
     );
     final planIndex = selectedPlan < 0 ? null : selectedPlan;
-    final note = planIndex == null
-        ? null
-        : option.plans[planIndex].affordabilityNote;
+    final plan = planIndex == null ? null : option.plans[planIndex];
+    final amountEditor = _amountEditor ??= TextEditingController(
+      text: formatLoanAmount(option.amountPaise).substring(1),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        BrandCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('Loan amount', style: typography.labelLarge),
-              const SizedBox(height: 8),
-              DropdownButton<int>(
-                isExpanded: true,
-                itemHeight: null,
-                style: typography.titleMedium,
-                selectedItemBuilder: (context) => [
-                  for (final choice in options)
-                    Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: Text(
-                        formatLoanAmount(choice.amountPaise),
-                        style: typography.displayMedium,
-                      ),
-                    ),
-                ],
-                value: index,
-                items: [
-                  for (final (index, choice) in options.indexed)
-                    DropdownMenuItem(
-                      value: index,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        child: Text(formatLoanAmount(choice.amountPaise)),
-                      ),
-                    ),
-                ],
-                onChanged: options.length > 1
-                    ? (value) {
-                        if (value != null)
-                          _selectAmount(options[value].amountPaise);
-                      }
-                    : null,
-              ),
-              if (options.length > 1)
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    trackHeight: 5,
-                    activeTrackColor: ThemeConfig.primaryGreen,
-                    inactiveTrackColor: ThemeConfig.ruleStrong,
-                    thumbColor: ThemeConfig.primaryGreenMid,
-                    overlayColor: ThemeConfig.tintGreen,
-                    tickMarkShape: const RoundSliderTickMarkShape(
-                      tickMarkRadius: 0,
-                    ),
-                  ),
-                  child: Semantics(
-                    label: 'Loan amount',
-                    child: Slider(
-                      max: (options.length - 1).toDouble(),
-                      divisions: options.length - 1,
-                      value: index.toDouble(),
-                      semanticFormatterCallback: (value) =>
-                          formatLoanAmount(options[value.round()].amountPaise),
-                      onChanged: (value) =>
-                          _selectAmount(options[value.round()].amountPaise),
-                    ),
-                  ),
-                ),
-              if (options.length > 1)
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        formatLoanAmount(options.first.amountPaise),
-                        style: typography.bodySmall,
-                      ),
-                    ),
-                    Expanded(
-                      child: Text(
-                        formatLoanAmount(options.last.amountPaise),
-                        style: typography.bodySmall,
-                        textAlign: TextAlign.end,
-                      ),
-                    ),
-                  ],
-                ),
-            ],
+        Text('How much do you need?', style: typography.labelLarge),
+        const SizedBox(height: 8),
+        TextField(
+          controller: amountEditor,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          textInputAction: TextInputAction.done,
+          style: typography.displayMedium,
+          decoration: InputDecoration(
+            labelText: 'Loan amount',
+            prefixText: '₹ ',
+            errorText: _invalidAmount
+                ? 'Enter an available amount from your offer.'
+                : null,
+            errorMaxLines: 3,
           ),
-        ),
-        const SizedBox(height: 18),
-        Text('Repayment term', style: typography.titleMedium),
-        const SizedBox(height: 12),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            const gap = 8.0;
-            final minWidth =
-                MediaQuery.textScalerOf(context).scale(14) * 6.8 + 12;
-            final columns = ((constraints.maxWidth + gap) / (minWidth + gap))
-                .floor()
-                .clamp(1, 3);
-            final width =
-                (constraints.maxWidth - (columns - 1) * gap) / columns;
-            return Wrap(
-              spacing: gap,
-              runSpacing: gap,
-              children: [
-                for (final (index, plan) in option.plans.indexed)
-                  SizedBox(
-                    width: width,
-                    child: ChoiceChip(
-                      label: SizedBox(
-                        width: double.infinity,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          spacing: 4,
-                          children: [
-                            Text(
-                              '${plan.months} months',
-                              textAlign: TextAlign.center,
-                              style: typography.labelLarge,
-                            ),
-                            if (plan.emiPaise case final emi?)
-                              Text(
-                                '${formatLoanAmount(emi)} EMI',
-                                textAlign: TextAlign.center,
-                                style: typography.bodySmall,
-                              ),
-                          ],
-                        ),
-                      ),
-                      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 10,
-                      ),
-                      selected: planIndex == index,
-                      showCheckmark: false,
-                      backgroundColor: ThemeConfig.cardBg,
-                      selectedColor: ThemeConfig.tintGreen,
-                      side: BorderSide(
-                        color: planIndex == index
-                            ? ThemeConfig.primaryGreenMid
-                            : ThemeConfig.ruleStrong,
-                        width: planIndex == index ? 2 : 1,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(
-                          ThemeConfig.radiusBase,
-                        ),
-                      ),
-                      onSelected: (selected) => setState(
-                        () => _months = selected ? plan.months : null,
-                      ),
-                    ),
-                  ),
-              ],
-            );
+          onChanged: (value) {
+            final parts = RegExp(r'^([0-9]{1,7})(?:\.([0-9]{1,2}))?$')
+                .firstMatch(value.trim().replaceAll(',', ''));
+            final amount = parts == null
+                ? null
+                : int.parse(parts[1]!) * 100 +
+                      int.parse((parts[2] ?? '').padRight(2, '0'));
+            if (amount != null &&
+                options.any((choice) => choice.amountPaise == amount)) {
+              _selectAmount(amount);
+            } else {
+              setState(() => _invalidAmount = true);
+            }
           },
         ),
-        if (note != null) ...[const SizedBox(height: 12), BorrowerNotice(note)],
+        if (options.length > 1) ...[
+          Semantics(
+            label: 'Available loan amounts',
+            child: Slider(
+              max: (options.length - 1).toDouble(),
+              divisions: options.length - 1,
+              value: index.toDouble(),
+              semanticFormatterCallback: (value) =>
+                  formatLoanAmount(options[value.round()].amountPaise),
+              onChanged: (value) {
+                final amount = options[value.round()].amountPaise;
+                amountEditor.text = formatLoanAmount(amount).substring(1);
+                _selectAmount(amount);
+              },
+            ),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  formatLoanAmount(options.first.amountPaise),
+                  style: typography.bodySmall,
+                ),
+              ),
+              Expanded(
+                child: Text(
+                  formatLoanAmount(options.last.amountPaise),
+                  style: typography.bodySmall,
+                  textAlign: TextAlign.end,
+                ),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 20),
+        Text('Choose your EMI plan', style: typography.titleMedium),
+        const SizedBox(height: 8),
+        for (final (index, choice) in option.plans.indexed)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: _planChoice(context, choice, planIndex == index),
+          ),
+        if (!_invalidAmount &&
+            plan?.totalInterestPaise != null &&
+            plan?.totalRepaymentPaise != null) ...[
+          const SizedBox(height: 8),
+          BrandCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('Estimated repayment', style: typography.titleMedium),
+                if (plan!.emiPaise case final emi?)
+                  BorrowerDetailRow('Monthly EMI', formatLoanAmount(emi)),
+                if (plan.finalEmiPaise case final finalEmi?
+                    when finalEmi != plan.emiPaise)
+                  BorrowerDetailRow('Final EMI', formatLoanAmount(finalEmi)),
+                BorrowerDetailRow(
+                  'Total interest',
+                  formatLoanAmount(plan.totalInterestPaise!),
+                ),
+                BorrowerDetailRow(
+                  'Total you repay',
+                  formatLoanAmount(plan.totalRepaymentPaise!),
+                  divider: false,
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 24),
         PrimaryButton(
           title: 'Review quote',
-          enabled: planIndex != null && note == null,
+          enabled:
+              !_invalidAmount && plan != null && plan.affordabilityNote == null,
           onPressed: () {
-            if (planIndex != null && note == null)
-              _review(option, option.plans[planIndex]);
+            if (!_invalidAmount &&
+                plan != null &&
+                plan.affordabilityNote == null) {
+              _review(option, plan);
+            }
           },
         ),
       ],

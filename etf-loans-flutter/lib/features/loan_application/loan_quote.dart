@@ -6,11 +6,23 @@ class LoanAmountOption {
 }
 
 class LoanPlan {
-  const LoanPlan({required this.months, this.emiPaise, this.affordabilityNote});
+  const LoanPlan({
+    required this.months,
+    this.emiPaise,
+    this.affordabilityNote,
+    this.monthlyFlatRatePercent,
+    this.totalInterestPaise,
+    this.totalRepaymentPaise,
+    this.finalEmiPaise,
+  });
 
   final int months;
   final int? emiPaise;
   final String? affordabilityNote;
+  final int? monthlyFlatRatePercent;
+  final int? totalInterestPaise;
+  final int? totalRepaymentPaise;
+  final int? finalEmiPaise;
 }
 
 class LoanQuote {

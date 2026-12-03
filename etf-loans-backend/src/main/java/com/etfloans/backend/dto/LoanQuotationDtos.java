@@ -10,7 +10,9 @@ public final class LoanQuotationDtos {
 
     public record Options(List<AmountOption> options) {}
     public record AmountOption(long amountPaise, List<Plan> plans) {}
-    public record Plan(int months, long emiPaise, String affordabilityNote) {}
+    public record Plan(int months, long emiPaise, String affordabilityNote,
+                       int monthlyFlatRatePercent, long totalInterestPaise,
+                       long totalRepaymentPaise, long finalEmiPaise) {}
     public record Charge(String label, long amountPaise) {}
     public record Installment(int number, LocalDate dueDate, long amountPaise,
                               long principalPaise, long interestPaise) {}

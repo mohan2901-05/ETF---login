@@ -54,7 +54,8 @@ public class LoanQuotationService {
         return new AmountOption(amount, TENURES.stream().map(months -> {
             var terms = pricing.calculate(amount, months);
             return new Plan(months, terms.regular(),
-                    terms.affordable(affordableEmi) ? null : "Exceeds your affordable monthly payment.");
+                    terms.affordable(affordableEmi) ? null : "Exceeds your affordable monthly payment.",
+                    terms.ratePercent(), terms.interest(), terms.total(), terms.last());
         }).toList());
     }
 

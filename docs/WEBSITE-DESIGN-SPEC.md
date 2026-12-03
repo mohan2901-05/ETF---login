@@ -676,3 +676,24 @@ static const double inputFontSize = 16;
 *Generated: 2026-11-18*
 *Inspector: Hallmark-assisted design extraction*
 *Source: https://etf-loans.vercel/app/*
+
+## 16. DES-01/02 borrower flow
+
+The [BE-06 reference index](references/BE-06-07/README.md) maps mobile website captures and Flutter comparison photos. The scoped Flutter flow uses the bundled fonts and green tokens, a Back-and-logo header, a centered width cap, divided label/value rows and existing cards/actions. The desktop layout uses the same hierarchy in a centered column.
+
+- **ETF-014** shows compact locked identity rows, employment choices, external EMI help and Cancel. The existing eligibility screen captures consent after saving.
+- **ETF-018** groups server-supplied statuses with row dividers and synthetic or self-declared labels. The server controls retry availability.
+- **ETF-023** stacks plan choices and constrains amount entry and the slider to server options. Cost estimates come from the options endpoint. ETF-024 shows persisted quote terms.
+- **ETF-024/025/026** display quote summary and inline repayment schedule and disclosure. The agreement opens in a scrollable sheet. Synthetic preview fixtures can supply document text. Live PDFs, consent submission and ETF-027 await approval.
+
+From `etf-loans-flutter`, run `cmd /c flutter run -d chrome --no-pub -t tool/borrower_preview.dart` and select the target screen. The preview uses an isolated in-memory borrower, synthetic verification states and a ₹50,000 six-month quotation. It does not use the live preview backend. For existing V6 integration, use the [QA-05A Windows guide](LOCAL-DEVELOPMENT-WINDOWS.md#qa-05a-isolated-be-05-acceptance).
+
+**Rendered comparison.** Two Flutter viewport runs generated 14 captures at 390×844 and 1280×900. Compared the flow header, identity rows, checklist, stacked EMI choices, quote summary, disclosure sections and agreement sheet with the mapped images. The fixture banner is preview-only. The schedule is more vertically spaced than the reference, the checklist uses chevrons, and the reference's full KFS content and working PDF actions remain approval-gated. The desktop check confirms a centered layout. The mapped sources supply no authenticated desktop equivalent for these screens.
+
+**Changed source and test files.** Flutter adds `borrower_detail_row.dart` and updates `borrower_form_widgets.dart`, `update_details_screen.dart`, `verification_checklist_screen.dart`, `loan_selection_screen.dart`, `loan_review_screen.dart`, `loan_quote.dart`, `api_loan_quote_service.dart`, `borrower_preview.dart`, `phase03_onboarding_test.dart`, and `phase05_loan_application_test.dart`. The backend updates `LoanQuotationDtos.java`, `LoanQuotationService.java`, and `EligibilityTests.java` for the additive options response. The master plan records the score trace and approval proposals.
+
+## 17. BE-06 synthetic acceptance
+
+ETF-018 uses Start and View controls with a green tint. ETF-025 condenses installment number, date and amount into a single row with the financial split below. ETF-026 presents the approved synthetic APR, numbered agreement sections, authenticated PDF viewing and downloading, and explicit consent once server verification is complete. The PDFs use a dark green header, divided terms, right-aligned rupee amounts and a numbered schedule. Numbered agreement copy is scoped to the approved synthetic policy. ETF-027 states that no funds were sent and displays the application reference, amount, term and submission date in a shared detail card. Home reloads the latest submitted application from the server after relogin.
+
+The backend adds `LoanAcceptanceController`, `LoanAcceptanceDtos`, `LoanAcceptanceService`, `LoanAcceptanceRepository`, `SyntheticApr`, `SyntheticLoanPdf`, the licensed PDF font and V7 SQL. Flutter adds `loan_acceptance.dart`, `loan_confirmation_screen.dart`, and the platform PDF adapters. Review, selection, quote API, network, dashboard, and checklist files wire the flow. Android uses a scoped PDF cache URI for viewing and the system document picker for saving. The [BE-06 acceptance guide](BE-06-ACCEPTANCE.md) covers launch and verification.

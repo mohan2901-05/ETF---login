@@ -13,6 +13,8 @@ import java.util.regex.Pattern;
 @Configuration(proxyBeanMethods = false)
 public class AuthenticationEnvironment {
     private static final String DEVICE_DATABASE = "etf_loans_device";
+    private static final String ACCEPTANCE_DATABASE = "etf_be06";
+    private static final String ACCEPTANCE_URL = "jdbc:postgresql://127.0.0.1:55437/" + ACCEPTANCE_DATABASE;
     private static final String TEST_DATABASE = "etf_phase02_suite";
     private static final String QUOTE_TEST_DATABASE = "etf_be04_suite";
     private static final Pattern LOOPBACK = Pattern.compile("jdbc:postgresql://127\\.0\\.0\\.1:[0-9]{1,5}/([a-z0-9_]+)");
@@ -36,13 +38,17 @@ public class AuthenticationEnvironment {
         }
         if (local) {
             String developmentKey = environment.getProperty("etf.otp.development-key", "");
-            if (alternateDatasource || !isolatedPostgres(datasource, DEVICE_DATABASE)
+            boolean acceptance = environment.getProperty("etf.loan-acceptance.synthetic-enabled", Boolean.class, false);
+            boolean isolated = acceptance
+                    ? ACCEPTANCE_URL.equals(datasource) && "be06_runtime".equals(environment.getProperty("spring.datasource.username"))
+                    : isolatedPostgres(datasource, DEVICE_DATABASE);
+            if (alternateDatasource || !isolated
                     || !"127.0.0.1".equals(environment.getProperty("server.address"))
                     || environment.getProperty("spring.flyway.enabled", Boolean.class, true)
                     || !"validate".equals(environment.getProperty("spring.jpa.hibernate.ddl-auto"))
                     || developmentKey.length() < 32 || developmentKey.isBlank()
                     || developmentKey.equals(environment.getProperty("ETF_OTP_KEY", ""))) {
-                throw new IllegalStateException("Local authentication requires the isolated device database, loopback, Flyway disabled, schema validation and a separate development OTP key");
+                throw new IllegalStateException("Local authentication requires an authorized isolated database, loopback, Flyway disabled, schema validation and a separate development OTP key");
             }
         } else if (test) {
             boolean h2 = datasource.equals("jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1;MODE=PostgreSQL");
@@ -84,6 +90,7 @@ public class AuthenticationEnvironment {
         String path = url.split("[?;]", 2)[0];
         String database = URLDecoder.decode(path.substring(path.lastIndexOf('/') + 1), StandardCharsets.UTF_8);
         return DEVICE_DATABASE.equalsIgnoreCase(database) || TEST_DATABASE.equalsIgnoreCase(database)
+                || ACCEPTANCE_DATABASE.equalsIgnoreCase(database)
                 || QUOTE_TEST_DATABASE.equalsIgnoreCase(database)
                 || "etf_phase02_migration".equalsIgnoreCase(database);
     }

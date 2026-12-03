@@ -151,13 +151,15 @@ void main() {
       expect(_field('PAN'), findsNothing);
       expect(_field('Date of birth'), findsNothing);
       expect(_text(tester, 'Monthly take-home income'), '40000');
-      _expectVisibleEmployment(tester, 'Self-employed');
+      final selfEmployed = find.widgetWithText(ChoiceChip, 'Self-employed');
+      expect(tester.widget<ChoiceChip>(selfEmployed).selected, isTrue);
       await _enter(tester, 'Monthly take-home income', '-1');
       await _tap(tester, 'Save and recheck eligibility');
       expect(service.savedFinances, isNull);
       await _enter(tester, 'Monthly take-home income', '41000.25');
-      await _selectEmployment(tester, 'Salaried');
-      _expectVisibleEmployment(tester, 'Salaried');
+      await _tap(tester, 'Salaried');
+      final salaried = find.widgetWithText(ChoiceChip, 'Salaried');
+      expect(tester.widget<ChoiceChip>(salaried).selected, isTrue);
       await _tap(tester, 'Save and recheck eligibility');
       expect(service.savedFinances?.monthlyIncome, '41000.25');
       expect(service.savedFinances?.employment, EmploymentType.salaried);

@@ -18,6 +18,7 @@ class BorrowerDashboard extends StatelessWidget {
     required this.onProfile,
     required this.onSignOut,
     this.onLoan,
+    this.onApplication,
     this.verification,
     super.key,
   });
@@ -32,6 +33,7 @@ class BorrowerDashboard extends StatelessWidget {
   final VoidCallback? onProfile;
   final VoidCallback? onSignOut;
   final VoidCallback? onLoan;
+  final VoidCallback? onApplication;
   final Widget? verification;
 
   @override
@@ -260,6 +262,10 @@ class BorrowerDashboard extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         child: Column(
           children: [
+            if (onApplication != null) ...[
+              _row('Submitted application', null, onApplication),
+              const Divider(color: ThemeConfig.ruleLight, height: 1),
+            ],
             if (onLoan != null) ...[
               _row(
                 'Take a new loan',

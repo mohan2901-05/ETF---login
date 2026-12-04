@@ -63,6 +63,41 @@ function Assert-Privileges($Db) {
     if ($result -cne 'true') { throw 'V9 ownership, integrity or privilege check failed.' }
 }
 
+function Wait-RuntimeDatabase([string]$Db) {
+    $psql = Join-Path $pg 'psql.exe'
+    $target = "host=127.0.0.1 port=55439 dbname=$Db user=borrower_dev_runtime sslmode=disable connect_timeout=4"
+    $sql = "select current_database(), current_user, inet_server_addr(), inet_server_port(), pg_is_in_recovery();"
+    $oldPassword = $env:PGPASSWORD
+    $oldOptions = $env:PGOPTIONS
+    $deadline = [DateTime]::UtcNow.AddSeconds(25)
+    try {
+        $env:PGPASSWORD = [Net.NetworkCredential]::new('', $credentials.runtime).Password
+        $env:PGOPTIONS = '-c statement_timeout=4000'
+        do {
+            $ErrorActionPreference = 'Continue'
+            $result = @(& $psql -XwqAt -v ON_ERROR_STOP=1 $target -c $sql 2>&1)
+            $exitCode = $LASTEXITCODE
+            $ErrorActionPreference = 'Stop'
+            if ($exitCode -eq 0) {
+                if ($result -ceq "$Db|borrower_dev_runtime|127.0.0.1|55439|f") { return }
+                throw 'Runtime query returned an unexpected database, role, listener, or recovery state.'
+            }
+            $diagnostic = $result -join ' '
+            if ($diagnostic -match 'password authentication failed|no password supplied') {
+                throw 'PostgreSQL rejected the protected BE-08 runtime credential.'
+            }
+            if ($exitCode -ne -1073741819 -and $diagnostic -notmatch 'recovery mode|starting up|Connection refused|timeout expired|server closed the connection|forcibly closed') {
+                throw "BE-08 runtime connection failed (psql exit $exitCode). See be08-postgres.log."
+            }
+            Start-Sleep -Seconds 1
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw 'BE-08 authenticated database readiness timed out. See be08-postgres.log.'
+    } finally {
+        $env:PGPASSWORD = $oldPassword
+        $env:PGOPTIONS = $oldOptions
+    }
+}
+
 $lock = [IO.File]::Open((Join-Path $private 'be08-db.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 try {
     $listener = [Net.Sockets.TcpClient]::new()
@@ -72,11 +107,26 @@ try {
     } finally { $listener.Dispose() }
     if (!$listening) {
         $pgLog = Join-Path $private 'be08-postgres.log'
-        $arguments = @('-D',('"' + $data + '"'),'-l',('"' + $pgLog + '"'),'-w','-t','15',
+        $arguments = @('-D',('"' + $data + '"'),'-l',('"' + $pgLog + '"'),'-w','-t','45',
             '-o','"-h 127.0.0.1 -p 55439 -c io_method=sync -c shared_buffers=32MB"','start')
-        $launcher = Start-Process "$pg\pg_ctl.exe" -ArgumentList $arguments -WindowStyle Hidden -PassThru
-        if (!$launcher.WaitForExit(20000) -or $launcher.ExitCode -ne 0) {
-            throw 'PostgreSQL startup failed. See the private BE-08 server log.'
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $priorLines = if (Test-Path -LiteralPath $pgLog) { @(Get-Content -LiteralPath $pgLog).Count } else { 0 }
+            $launcher = Start-Process "$pg\pg_ctl.exe" -ArgumentList $arguments -WindowStyle Hidden -PassThru
+            if (!$launcher.WaitForExit(50000)) {
+                throw 'PostgreSQL startup did not finish. See the private BE-08 server log.'
+            }
+            if ($launcher.ExitCode -eq 0) { break }
+
+            $newLog = if (Test-Path -LiteralPath $pgLog) {
+                Get-Content -LiteralPath $pgLog | Select-Object -Skip $priorLines
+            }
+            $nativeFailure = $launcher.ExitCode -eq -1073741819 -or
+                ($newLog -match 'terminated by exception 0xC0000005|CreateProcess\(\) call failed.*error code 5')
+            if (!$nativeFailure -or $attempt -eq 3 -or (Test-Path -LiteralPath (Join-Path $data 'postmaster.pid'))) {
+                throw "PostgreSQL startup failed (attempt $attempt, pg_ctl exit $($launcher.ExitCode)). See the private BE-08 server log."
+            }
+            Write-Warning "PostgreSQL hit a Windows native process failure. Retrying the stopped BE-08 cluster (attempt $($attempt + 1) of 3)."
+            Start-Sleep -Seconds 1
         }
     }
     if ($Action -eq 'Start') {
@@ -87,6 +137,8 @@ try {
         }
         $postmaster = Get-Process -Id ([int]$pidFile[0]) -ErrorAction Stop
         if ($postmaster.Path -ine (Join-Path $pg 'postgres.exe')) { throw 'Unexpected PostgreSQL executable on port 55439.' }
+        $targetDatabase = if ($Rehearsal) { $clone } else { $database }
+        Wait-RuntimeDatabase $targetDatabase
         return
     }
     $scope = Admin-Sql postgres "select current_setting('data_directory'), inet_server_port(), current_user;"

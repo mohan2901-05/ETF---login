@@ -198,7 +198,10 @@ Run from the repository root. The persistent database uses PostgreSQL on `127.0.
 | Stop tracked BE-08 Java and web processes before changing targets | `./start-be08.ps1 -Stop` |
 | Promote validated V9 as owner | `./tools/be08-db.ps1 -Action Promote` |
 | Start the migrated persistent app | `./start-be08.ps1` |
+| Start the migrated API for Android QA | `./start-be08.ps1 -ApiOnly` |
 | Resolve a disposable pending payment | `./tools/be08-db.ps1 -Action Resolve -Rehearsal -Borrower <uuid> -Payment <uuid> -Outcome succeeded` |
+
+Run the launcher in regular Windows PowerShell under the account that owns the protected credentials. It starts PostgreSQL on IPv4 loopback port 55439, checks an authenticated runtime query, and gives Java up to 120 seconds to report healthy. The database launcher retries a stopped cluster up to twice after a logged native process failure. Startup diagnostics are in `.local-dev/persistent-dev/be08-postgres.log` and `.local-dev/be08/backend.{out,err}.log`.
 
 The rehearsal starts from the protected V8 baseline and uses fresh synthetic borrower and foreign-account fixtures. Its accepted six-month ₹50,000 quote has a ₹9,335 final installment. The API suite covers replay, provider simulation, concurrent settlement, concurrent new application, and a deletion request competing with reservation creation. Promotion requires the verified backup, unchanged V8 records, reviewed SQL hashes and a successful authenticated rehearsal.
 
@@ -252,4 +255,4 @@ Extract `ETF-Loans-QA-arm64-debug`. Compare `Get-FileHash ./ETF-Loans-QA.apk -Al
 
 On POCO F4 `2786684b`, an existing APK signed with an earlier debug certificate requires a one-time uninstall. This clears the app's local data and session. After confirming the device is ready, run `adb -s 2786684b uninstall com.example.etf_loans`, then install the QA APK with `adb -s 2786684b install ./ETF-Loans-QA.apk`. If the installed package already uses the pinned certificate, update in place with `adb -s 2786684b install -r ./ETF-Loans-QA.apk`.
 
-For future BE-08 device QA, start the approved backend with `./start-be08.ps1 -ApiOnly` and map the APK's loopback endpoint with `adb -s 2786684b reverse tcp:8080 tcp:8089`. Sign in again after a fresh install.
+For BE-08 device QA, start the approved backend with `./start-be08.ps1 -ApiOnly` and map the APK's loopback endpoint with `adb -s 2786684b reverse tcp:8080 tcp:8089`. Use `./start-be08.ps1` to test Chrome against the same backend. The Android QA artifact's build metadata records that synthetic acceptance, servicing and payments are enabled and Flutter mock authentication is disabled.

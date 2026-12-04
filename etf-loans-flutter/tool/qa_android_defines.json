@@ -1,0 +1,7 @@
+{
+  "API_BASE_URL": "http://127.0.0.1:8080",
+  "SYNTHETIC_LOAN_ACCEPTANCE": "true",
+  "SYNTHETIC_LOAN_SERVICING": "true",
+  "SYNTHETIC_PAYMENTS": "true",
+  "USE_MOCK_AUTH": "false"
+}

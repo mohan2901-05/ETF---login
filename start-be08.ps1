@@ -40,14 +40,14 @@ function Start-Tracked([string]$Name, [int]$Port, [string]$Executable, [string[]
     $process
 }
 
-function Wait-Healthy($Process, [string]$Url) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+function Wait-Healthy($Process, [string]$Url, [int]$TimeoutSeconds) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
         if ($Process.HasExited) { throw "BE-08 process exited ($($Process.ExitCode)). See .local-dev/be08 logs." }
         try { if ((Invoke-RestMethod "$Url/api/health" -TimeoutSec 2).mode -eq 'local-synthetic') { return } } catch {}
         Start-Sleep -Milliseconds 300
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw 'BE-08 startup timed out. See .local-dev/be08 logs.'
+    throw "BE-08 health check at $Url timed out after $TimeoutSeconds seconds. See .local-dev/be08 logs."
 }
 
 try {
@@ -67,9 +67,7 @@ try {
         $state = Get-Content -Raw -LiteralPath (Join-Path $work 'backend.json') | ConvertFrom-Json
         if ($state.database -ne $database -or $Build) { throw 'Stop the tracked BE-08 services before changing targets or rebuilding.' }
     }
-    if (!$backend) {
-        & (Join-Path $root 'tools/be08-db.ps1') -Action Start -Rehearsal:$Rehearsal
-    }
+    & (Join-Path $root 'tools/be08-db.ps1') -Action Start -Rehearsal:$Rehearsal
     if ($Build -or !(Test-Path -LiteralPath $jar)) {
         Push-Location $backendDir
         try {
@@ -87,6 +85,7 @@ try {
     $java = Join-Path $env:JAVA_HOME 'bin/java.exe'
     $private = Join-Path $root '.local-dev/persistent-dev'
     $credentials = Import-Clixml (Join-Path $private 'persistent-dev.clixml')
+    $newBackend = !$backend
     if (!$backend) {
         $variables = @{
             ETF_DEVICE_DB_URL="jdbc:postgresql://127.0.0.1:55439/$database"
@@ -109,6 +108,7 @@ try {
                 '--spring.datasource.hikari.connection-timeout=8000','--spring.datasource.hikari.validation-timeout=3000',
                 '--spring.datasource.hikari.data-source-properties.sslmode=disable',
                 '--logging.level.com.etfloans=INFO','--logging.level.org.springframework.security=WARN',
+                '--logging.level.org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration=ERROR',
                 '--etf.demo.enabled=false','--etf.pan.synthetic-enabled=true','--etf.eligibility.synthetic-enabled=true',
                 '--etf.eligibility.synthetic-scenario=financial-fixture','--etf.eligibility.synthetic-score-fixture=alternate-742',
                 '--etf.loan-acceptance.synthetic-enabled=true','--etf.loan-servicing.synthetic-enabled=true',
@@ -118,13 +118,26 @@ try {
             foreach ($name in $before.Keys) { [Environment]::SetEnvironmentVariable($name, $before[$name], 'Process') }
         }
     }
-    Wait-Healthy $backend 'http://127.0.0.1:8089'
-    if (!$ApiOnly) {
-        $proxy = Tracked 'web'
+    try {
+        Wait-Healthy $backend 'http://127.0.0.1:8089' 120
+    } catch {
+        if ($newBackend -and !$backend.HasExited) {
+            $backend.Kill()
+            [void]$backend.WaitForExit(5000)
+        }
+        throw
+    }
+    $proxy = Tracked 'web'
+    if ($ApiOnly) {
+        if ($proxy) {
+            $proxy.Kill()
+            if (!$proxy.WaitForExit(5000)) { throw 'BE-08 web stop timed out.' }
+        }
+    } else {
         if (!$proxy) {
             $proxy = Start-Tracked 'web' 7369 (Get-Command node.exe).Source @('serve-local-web.mjs',('"' + $bundle + '"'),'--be08')
         }
-        Wait-Healthy $proxy $web
+        Wait-Healthy $proxy $web 45
     }
     $readyUrl = if ($ApiOnly) { 'http://127.0.0.1:8089' } else { $web }
     Write-Output "BE-08 ready at $readyUrl ($database)."

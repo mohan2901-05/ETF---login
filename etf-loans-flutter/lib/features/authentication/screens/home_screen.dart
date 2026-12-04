@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:etf_loans/core/constants/app_routes.dart';
+import 'package:etf_loans/core/constants/borrower_features.dart';
 import 'package:etf_loans/features/authentication/services/authentication_service.dart';
 import 'package:etf_loans/core/network/network_service.dart';
 import 'package:etf_loans/theme/theme_config.dart';
@@ -69,14 +70,6 @@ class _HomeScreenState extends State<HomeScreen> {
   late final ApiEligibilityService _apiEligibilityService;
   late final ApiLoanQuoteService _apiLoanQuoteService;
   late final ApiBorrowerPayments _payments;
-  static const _acceptanceEnabled = bool.fromEnvironment(
-    'SYNTHETIC_LOAN_ACCEPTANCE',
-  );
-  static const _servicingEnabled = bool.fromEnvironment(
-    'SYNTHETIC_LOAN_SERVICING',
-  );
-  static const _paymentsEnabled =
-      _servicingEnabled && bool.fromEnvironment('SYNTHETIC_PAYMENTS');
   late final ApiVerificationService _apiVerificationService;
   late final FlutterSecureStorage _secureStorage;
 
@@ -93,7 +86,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _servicingFailed = false;
   LoanServicingService? get _servicingService =>
       widget.loanServicingService ??
-      (_servicingEnabled ? _apiLoanQuoteService : null);
+      (BorrowerFeatures.loanServicing ? _apiLoanQuoteService : null);
   String? _errorMessage;
   BorrowerProfile? _profile;
   EligibilityAssessment? _assessment;
@@ -301,7 +294,7 @@ class _HomeScreenState extends State<HomeScreen> {
     await navigator.push<void>(
       MaterialPageRoute(
         builder: (_) => BorrowerLoanDetail(
-          onPay: !_paymentsEnabled
+          onPay: !BorrowerFeatures.payments
               ? null
               : (loan) async {
                   final emi = loan.nextInstallment;
@@ -326,7 +319,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   );
                   if (mounted) _loadServicing();
                 },
-          onPaymentResult: !_paymentsEnabled
+          onPaymentResult: !BorrowerFeatures.payments
               ? null
               : (paymentId) async {
                   await navigator.push<void>(
@@ -401,7 +394,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final token = _accessToken;
     final service =
         widget.loanAcceptanceService ??
-        (_acceptanceEnabled ? _apiLoanQuoteService : null);
+        (BorrowerFeatures.loanAcceptance ? _apiLoanQuoteService : null);
     if (token == null || service == null) return null;
     return _readLatestApplication(service, token);
   }
@@ -558,7 +551,9 @@ class _HomeScreenState extends State<HomeScreen> {
             offerReference: reference,
             syntheticOffer: assessment.synthetic,
             service: widget.loanQuoteService ?? _apiLoanQuoteService,
-            acceptanceService: _acceptanceEnabled ? _apiLoanQuoteService : null,
+            acceptanceService: BorrowerFeatures.loanAcceptance
+                ? _apiLoanQuoteService
+                : null,
             verificationService: _verification,
             additionalVerificationService: _additionalVerification,
             revalidateOffer: () =>
@@ -689,7 +684,7 @@ class _HomeScreenState extends State<HomeScreen> {
             : null,
         onVerification: openVerification,
         onSignOut: enabled ? _logout : null,
-        onDeleteAccount: _paymentsEnabled && enabled && token != null
+        onDeleteAccount: BorrowerFeatures.payments && enabled && token != null
             ? () => _openDeletion(token)
             : null,
       ),
@@ -703,7 +698,7 @@ class _HomeScreenState extends State<HomeScreen> {
         onDetails: canNavigate ? () => _openBorrowerFlow(update: false) : null,
         onProfile: canNavigate ? () => _openBorrowerFlow(update: true) : null,
         onRepayments: () => _selectTab(BorrowerTab.loans),
-        onNotifications: _paymentsEnabled && enabled && token != null
+        onNotifications: BorrowerFeatures.payments && enabled && token != null
             ? () => _openNotifications(token)
             : null,
         servicing: _servicingFailed ? null : _servicing,

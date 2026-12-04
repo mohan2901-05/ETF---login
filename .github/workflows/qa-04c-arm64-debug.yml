@@ -29,7 +29,7 @@ jobs:
       ANDROID_NDK: '28.2.13676358'
       ANDROID_CMAKE: '3.22.1'
       APK_NAME: ETF-Loans-QA
-      API_BASE_URL: http://127.0.0.1:8080
+      QA_DEFINES: tool/qa_android_defines.json
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -67,6 +67,11 @@ jobs:
 
       - name: Run Flutter regression tests
         run: flutter test --no-pub --concurrency=1 --reporter expanded
+
+      - name: Test the Android QA feature configuration
+        run: |
+          flutter test --no-pub --concurrency=1 --reporter expanded \
+            --dart-define-from-file="$QA_DEFINES" tool/qa_android_config_test.dart
 
       - name: Build borrower debug APK
         env:
@@ -119,7 +124,7 @@ jobs:
           test ! -e build/app/outputs/flutter-apk/app-debug.apk
           touch "$RUNNER_TEMP/apk-build-start"
           flutter build apk --debug --no-pub --target-platform=android-arm64 \
-            --dart-define=API_BASE_URL="$API_BASE_URL"
+            --target=lib/main_qa_android.dart --dart-define-from-file="$QA_DEFINES"
 
       - name: Verify APK and prepare delivery
         run: |
@@ -140,16 +145,20 @@ jobs:
           "$tools/aapt2" dump xmltree --file res/xml/debug_network_security_config.xml "$apk" \
             > "$RUNNER_TEMP/apk-network-config"
           grep -F '127.0.0.1' "$RUNNER_TEMP/apk-network-config"
-          python3 - "$apk" "$API_BASE_URL" <<'PY'
+          python3 - "$apk" > "$RUNNER_TEMP/apk-dart-config" <<'PY'
           import sys
           from zipfile import ZipFile
+
+          api_url = "http://127.0.0.1:8080"
+          features = "acceptance=true|servicing=true|payments=true|mockAuth=false"
+          compiled_config = f"ETF_QA_ANDROID:{api_url}|{features}"
 
           with ZipFile(sys.argv[1]) as apk:
               corrupt_entry = apk.testzip()
               if corrupt_entry is not None:
                   raise SystemExit(f"Corrupt APK entry: {corrupt_entry}")
-              if sys.argv[2].encode() not in apk.read("assets/flutter_assets/kernel_blob.bin"):
-                  raise SystemExit("Unexpected API endpoint in compiled Flutter bundle")
+              if compiled_config.encode() not in apk.read("assets/flutter_assets/kernel_blob.bin"):
+                  raise SystemExit("Unexpected Android QA configuration in compiled Flutter bundle")
               libraries = [name for name in apk.namelist() if name.startswith("lib/") and name.endswith(".so")]
               required = {"lib/arm64-v8a/libflutter.so", "lib/arm64-v8a/libdartjni.so"}
               if not required.issubset(libraries):
@@ -160,11 +169,17 @@ jobs:
                   if (not library.startswith("lib/arm64-v8a/") or
                           header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\xb7\x00"):
                       raise SystemExit(f"Unexpected native library: {library}")
+          print(f"api_base_url={api_url}")
+          print("SYNTHETIC_LOAN_ACCEPTANCE=true")
+          print("SYNTHETIC_LOAN_SERVICING=true")
+          print("SYNTHETIC_PAYMENTS=true")
+          print("USE_MOCK_AUTH=false")
           PY
           cp "$apk" "$RUNNER_TEMP/$APK_NAME.apk"
           cd "$RUNNER_TEMP"
           sha256sum "$APK_NAME.apk" > "$APK_NAME.apk.sha256"
-          printf 'revision=%s\napi_base_url=%s\nsigner_sha256=%s\n' "$GITHUB_SHA" "$API_BASE_URL" "$actual" > "$APK_NAME.build.txt"
+          printf 'revision=%s\nsigner_sha256=%s\n' "$GITHUB_SHA" "$actual" > "$APK_NAME.build.txt"
+          cat apk-dart-config >> "$APK_NAME.build.txt"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -73,6 +73,26 @@ class AuthenticationEnvironmentTests {
     }
 
     @Test
+    void paymentsRequireLocalServicingAndTheBorrowerRuntime() {
+        String url = "spring.datasource.url=jdbc:postgresql://127.0.0.1:55439/etf_borrower_dev";
+        var payments = runner.withPropertyValues(url, "spring.profiles.active=local",
+                "spring.datasource.username=borrower_dev_runtime", "server.address=127.0.0.1",
+                "spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=validate",
+                "etf.otp.development-key=local-test-fixture-key-for-guard-only",
+                "etf.loan-acceptance.synthetic-enabled=true", "etf.loan-servicing.synthetic-enabled=true",
+                "etf.payments.synthetic-enabled=true");
+        payments.run(context -> assertThat(context).hasNotFailed());
+        payments.withPropertyValues("spring.datasource.url=jdbc:postgresql://127.0.0.1:55439/etf_be08_rehearsal")
+                .run(context -> assertThat(context).hasNotFailed());
+        for (String override : new String[]{"spring.datasource.username=borrower_dev_operator",
+                "spring.datasource.url=jdbc:postgresql://127.0.0.1:55438/etf_borrower_dev",
+                "spring.profiles.active=prod", "etf.loan-servicing.synthetic-enabled=false",
+                "spring.flyway.enabled=true"}) {
+            payments.withPropertyValues(override).run(context -> assertThat(context).hasFailed());
+        }
+    }
+
+    @Test
     void localRequiresAnIsolatedDatabaseAndSeparateKeyWithFlywayDisabled() {
         String key = "local-test-fixture-key-for-guard-only";
         var local = runner.withPropertyValues("spring.profiles.active=local", "etf.otp.mock-enabled=true",

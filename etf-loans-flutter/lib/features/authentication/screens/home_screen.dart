@@ -6,6 +6,9 @@ import 'package:etf_loans/theme/theme_config.dart';
 import 'package:etf_loans/features/authentication/models/auth_models.dart';
 import 'package:etf_loans/features/authentication/screens/borrower_account_tabs.dart';
 import 'package:etf_loans/features/authentication/screens/borrower_dashboard.dart';
+import 'package:etf_loans/features/authentication/screens/borrower_inbox.dart';
+import 'package:etf_loans/features/authentication/screens/borrower_payment_pages.dart';
+import 'package:etf_loans/features/authentication/services/api_borrower_payments.dart';
 import 'package:etf_loans/core/errors/app_errors.dart';
 import 'package:etf_loans/features/eligibility/api_eligibility_service.dart';
 import 'package:etf_loans/features/eligibility/eligibility_flow.dart';
@@ -65,12 +68,15 @@ class _HomeScreenState extends State<HomeScreen> {
   late final BorrowerService _apiBorrowerService;
   late final ApiEligibilityService _apiEligibilityService;
   late final ApiLoanQuoteService _apiLoanQuoteService;
+  late final ApiBorrowerPayments _payments;
   static const _acceptanceEnabled = bool.fromEnvironment(
     'SYNTHETIC_LOAN_ACCEPTANCE',
   );
   static const _servicingEnabled = bool.fromEnvironment(
     'SYNTHETIC_LOAN_SERVICING',
   );
+  static const _paymentsEnabled =
+      _servicingEnabled && bool.fromEnvironment('SYNTHETIC_PAYMENTS');
   late final ApiVerificationService _apiVerificationService;
   late final FlutterSecureStorage _secureStorage;
 
@@ -110,6 +116,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _apiBorrowerService = ApiBorrowerService(network);
     _apiEligibilityService = ApiEligibilityService(network);
     _apiLoanQuoteService = ApiLoanQuoteService(network);
+    _payments = ApiBorrowerPayments(network);
     _apiVerificationService = ApiVerificationService(network);
     _secureStorage = const FlutterSecureStorage();
     _initializeUser();
@@ -284,13 +291,52 @@ class _HomeScreenState extends State<HomeScreen> {
     if (tab != BorrowerTab.profile) _loadServicing();
   }
 
-  void _openServicedLoan(String id) {
+  Future<void> _openServicedLoan(String id) async {
     final token = _accessToken;
     final service = _servicingService;
     if (token == null || service == null) return;
-    Navigator.of(context).push<void>(
+    final navigator = Navigator.of(context);
+    Future<SyntheticPayment> read(String paymentId) =>
+        _accountCall(token, () => _payments.payment(token, id, paymentId));
+    await navigator.push<void>(
       MaterialPageRoute(
         builder: (_) => BorrowerLoanDetail(
+          onPay: !_paymentsEnabled
+              ? null
+              : (loan) async {
+                  final emi = loan.nextInstallment;
+                  if (emi == null) return;
+                  await navigator.push<void>(
+                    MaterialPageRoute(
+                      builder: (_) => BorrowerPaymentPage(
+                        installment: emi,
+                        start: (key, scenario) => _accountCall(
+                          token,
+                          () => _payments.start(
+                            token,
+                            id,
+                            emi.number,
+                            key,
+                            scenario,
+                          ),
+                        ),
+                        read: read,
+                      ),
+                    ),
+                  );
+                  if (mounted) _loadServicing();
+                },
+          onPaymentResult: !_paymentsEnabled
+              ? null
+              : (paymentId) async {
+                  await navigator.push<void>(
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          BorrowerPaymentResult(load: () => read(paymentId)),
+                    ),
+                  );
+                  if (mounted) _loadServicing();
+                },
           load: () async {
             try {
               return await service.loadLoan(token, id);
@@ -302,7 +348,54 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
     );
+    if (mounted) _loadServicing();
   }
+
+  Future<T> _accountCall<T>(String token, Future<T> Function() call) async {
+    try {
+      return await call();
+    } on InvalidSessionException {
+      if (mounted) await _expireBorrowerSession(token);
+      rethrow;
+    }
+  }
+
+  void _openNotifications(String token) => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (routeContext) => BorrowerInbox(
+        load: () => _accountCall(token, () => _payments.notifications(token)),
+        markRead: (id) =>
+            _accountCall(token, () => _payments.markRead(token, id)),
+        navigation: MediaQuery.sizeOf(routeContext).width >= 900
+            ? null
+            : SafeArea(
+                top: false,
+                child: BorrowerTabBar(
+                  selected: BorrowerTab.home,
+                  desktop: false,
+                  onSelect: (tab) {
+                    Navigator.pop(routeContext);
+                    _selectTab(tab);
+                  },
+                ),
+              ),
+      ),
+    ),
+  );
+
+  void _openDeletion(String token) => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => BorrowerDeletionPage(
+        load: () => _accountCall(token, () => _payments.activeDeletion(token)),
+        request: (key, text) => _accountCall(
+          token,
+          () => _payments.requestDeletion(token, key, text),
+        ),
+        cancel: (id) =>
+            _accountCall(token, () => _payments.cancelDeletion(token, id)),
+      ),
+    ),
+  );
 
   Future<LoanApplication?>? _loadLatestApplication() {
     final token = _accessToken;
@@ -596,6 +689,9 @@ class _HomeScreenState extends State<HomeScreen> {
             : null,
         onVerification: openVerification,
         onSignOut: enabled ? _logout : null,
+        onDeleteAccount: _paymentsEnabled && enabled && token != null
+            ? () => _openDeletion(token)
+            : null,
       ),
       BorrowerTab.home => BorrowerDashboard(
         name: displayName,
@@ -607,6 +703,9 @@ class _HomeScreenState extends State<HomeScreen> {
         onDetails: canNavigate ? () => _openBorrowerFlow(update: false) : null,
         onProfile: canNavigate ? () => _openBorrowerFlow(update: true) : null,
         onRepayments: () => _selectTab(BorrowerTab.loans),
+        onNotifications: _paymentsEnabled && enabled && token != null
+            ? () => _openNotifications(token)
+            : null,
         servicing: _servicingFailed ? null : _servicing,
         servicingLoading: _servicingLoading,
         servicingFailed: _servicingFailed,

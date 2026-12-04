@@ -1,5 +1,5 @@
 # ETF Loans — Complete Flutter Development Master Plan
-**Version 1.4 | BE-05 implementation checkpoint**
+**Version 1.5 | QA-05F BE-05 closure**
 
 ## 1. Reference analysis and scope
 Build a complete borrower-facing Flutter replica of the intern team's ETF Loans application (https://etf-loans.vercel.app/), extending the working Flutter login project rather than starting over. Sources: ETF Loans Site Map.html (mapped 14 November 2026), three batches of user-provided website screenshots, and the local login implementation/testing history. The screenshots are the latest visual reference; the site map documents earlier routing and API names. Live source and exact backend contracts remain to be inspected.
@@ -36,7 +36,7 @@ Some entries may become dialogs or reusable views rather than standalone routes.
 | ETF-013 | Eligibility | Credit score and eligibility result | Implemented synthetic result and offer handoff accepted. Approved production provider and reference screenshot pending. |
 | ETF-014 | Profile | Update income and details | Implemented financial persistence, consent and reassessment accepted in the local flow. |
 | ETF-015 | Verification | Face verification instructions | Camera consent and positioning guidance for the synthetic flow. |
-| ETF-016 | Verification | Live face check | Camera permission, preview, frame checks and randomized movement prompts. Android camera acceptance pending. |
+| ETF-016 | Verification | Live face check | Camera permission, preview, frame checks and randomized movement prompts. The user confirmed physical retesting of the QA-05E APK was finished. |
 | ETF-017 | Verification | Face verification result | Server-persisted synthetic outcome and bounded retry. |
 | ETF-018 | Verification | Loan verification checklist | Offer-scoped status with existing PAN evidence and separate synthetic and self-declared labels. |
 | ETF-019 | Verification | Aadhaar verification | Versioned consent and a synthetic adapter. Hosted DigiLocker remains pending. |
@@ -120,10 +120,10 @@ The borrower profile schema is approved for isolated local development. Remainin
 | 01 | Flutter foundation, Welcome, legal screens, shared calculator and navigation | 001–003 | Implemented and accepted for internal development |
 | 02 | Authentication | 004–009, AUTH-10 | Internally accepted on POCO F4 |
 | 03 | Borrower onboarding, PAN, consent and profile | 010–011, 014 | Local Chrome and QA-04 Android acceptance complete. Approved live PAN provider pending. |
-| 04 | Eligibility | 012–014 | Local assessment and reassessment accepted on Chrome and Android. Production provider and two widget failures pending. |
+| 04 | Eligibility | 012–014 | Local assessment and reassessment accepted on Chrome and Android. Production provider pending. The later QA-05 CI Flutter regression passed. |
 | 05 | Loan selection, review, KFS and agreement | 023–026 | Authenticated synthetic quotations for ETF-023–025 accepted in QA-04. Approved ETF-026 disclosures and final acceptance remain gated. |
-| 06A | Face verification and checklist | 015–018 | Flutter UI implemented. Camera and KYC integration pending. |
-| 06B | Aadhaar, address and bank verification | 019–022 | Flutter UI and checklist navigation implemented. Provider and backend integration pending. |
+| 06A | Face verification and checklist | 015–018 | Native capture and offer-scoped synthetic checklist integrated in BE-05. Physical retesting finished per user. Production face verification pending. |
+| 06B | Aadhaar, address and bank verification | 019–022 | Synthetic Aadhaar and bank checks and self-declared address/work persistence integrated in BE-05. Live provider integrations pending. |
 | 07 | Acceptance and lifecycle | 027 | Authorized sandbox loan workflow |
 | 08 | Borrower dashboard, Loans, Profile | 028–031 | Complete authenticated navigation |
 | 09 | Payments, notifications, account management | 032–035 | Borrower self-service |
@@ -268,7 +268,16 @@ On Android, camera frames are sampled in memory for exposure and face position. 
 - The H2 regression ran 79 tests with 66 passes and 13 PostgreSQL-only skips. In a disposable PostgreSQL 18.7 cluster, the V5-to-V6 preservation test and all 11 eligibility, quotation and verification integration tests passed. A Windows PostgreSQL child exited with `0xC0000005` during later suites and reset their connections.
 - The Flutter VM regression passed 84 tests. The quotation API file failed to start in that run and both of its tests passed on retry. The focused retry passed 13 tests, including dashboard navigation, camera cancellation and movement, and the existing verification screens.
 - The normal Flutter web entry point compiled into `.dart_tool/be05-app`. A Chrome preview rendered the dashboard at 1473 and 390 CSS pixels. The desktop comparison checked the reference header, green borrowing-limit card and two-column composition. The narrow capture confirmed the cards stack and remain within the viewport. The preview used synthetic fixtures. The automated Chrome suite stalled during the installed Flutter SDK's test iframe bootstrap.
-- Physical Android camera acceptance and the BE-05 GitHub Actions APK remain pending.
+- QA-05A passed the 45 previously interrupted PostgreSQL cases across targeted reruns and all 28 HTTP checks. The user reported that manual BE-05 Chrome functionality passed.
+- QA-05E built commit `40a4d2d` in GitHub Actions. The signed APK matched its SHA-256 after transfer to POCO F4 `2786684b`. The 13 focused Flutter tests and 28 HTTP checks passed. [Actions run](https://github.com/mohan2901-05/ETF---login/actions/runs/46822445548) · [APK artifact](https://github.com/mohan2901-05/ETF---login/actions/runs/46822445548/artifacts/15576133013)
+
+### QA-05F closure
+
+BE-05 is closed for the local synthetic scope. On 2 December 2026 the user confirmed that physical retesting of APK commit `40a4d2d` was finished. The user supplied no per-check results or revised pass total. No outstanding acceptance blocker was reported at closure. Keep the V5 demo and isolated V6 acceptance environments on their existing databases and ports.
+
+Pending technical debt includes approved production OTP delivery, PAN and credit eligibility, face identity verification and any approved liveness capability, hosted DigiLocker, bank account verification, and production pricing/APR. Address/work data remains self-declared. The QA-05E APK certificate differed from the installed build. Consistent upgrades require an approved QA signing key managed outside Git.
+
+Start BE-06 by agreeing on server-side final acceptance gates for a current owned quote, authoritative verification evidence, approved versioned KFS and agreement, and recorded consent. Confirm any required schema changes before implementation.
 
 ### DES-01/02 and BE-06 approval gate
 
@@ -328,3 +337,9 @@ The analyzer baseline comparison reproduced 56 diagnostics with zero errors, one
 The user reported that newly tested BE-07 functionality worked and earlier credentials failed. QA-07C identified independent V5–V8 databases and confirmed that QA-07A retained all 10 V8 accounts across restart. The user approved a protected V8 clone as the baseline for separately approved V9+ migrations. The [account continuity guide](QA-07C-ACCOUNT-CONTINUITY.md) covers the dedicated persistent target, fresh authentication and recovery policy. Earlier accounts and the V7/V8 identity conflict remain in their original environments. The user report did not specify full manual BE-07 Chrome walkthrough coverage.
 
 QA-07C database closure is verified. The protected backup restored to `etf_borrower_dev` on loopback port `55439`. All 12 durable tables matched the source across the 10 accounts, nine password hashes, borrower and servicing records, V1–V8 history and immutable documents. The clone has empty session, OTP challenge and password grant tables. The current BE-07 launcher keeps using QA-07A. Apply V9 only after approval and after explicit BE-08 target setup.
+
+BE-08 implements ETF-032–035 with synthetic EMI review and receipts, owner-scoped inbox and deletion requests, and installment balances derived from successful settlement. The protected V8 backup, disposable V9 restore and promoted V9 on `etf_borrower_dev:55439` matched all preexisting rows, V1–V8 history and document hashes. Function ownership and scoped role grants passed on both V9 targets. The rehearsal passed 131 HTTP checks, including pending resolution, final EMI, fresh login and competing transactions. The production-mode JavaScript web bundle built successfully. See the [approved design](BE-08-V9-PROPOSAL.md) and [Windows runbook](LOCAL-DEVELOPMENT-WINDOWS.md#be-08-borrower-payments).
+
+### QA-08D manual acceptance
+
+The user confirmed **12 of 12 manual checks passed on 4 December 2026** and accepted BE-08 functional development for ETF-032–035. The result closes BE-08 functional acceptance. The QA-signed Android APK build and device update are tracked separately under [QA Android signing](LOCAL-DEVELOPMENT-WINDOWS.md#qa-android-signing).

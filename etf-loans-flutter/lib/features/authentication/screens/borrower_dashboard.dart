@@ -24,6 +24,7 @@ class BorrowerDashboard extends StatelessWidget {
     this.servicingLoading = false,
     this.servicingFailed = false,
     this.onRetryServicing,
+    this.onNotifications,
     super.key,
   });
 
@@ -42,6 +43,7 @@ class BorrowerDashboard extends StatelessWidget {
   final bool servicingLoading;
   final bool servicingFailed;
   final VoidCallback? onRetryServicing;
+  final VoidCallback? onNotifications;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -76,12 +78,23 @@ class BorrowerDashboard extends StatelessWidget {
                                 style: _heading(wide ? 46 : 28),
                               ),
                             ),
-                            const Tooltip(
-                              message: 'Notifications are not available yet',
-                              child: ExcludeSemantics(
-                                child: Icon(Icons.notifications_none_outlined),
+                            if (onNotifications != null)
+                              IconButton(
+                                tooltip: 'Notifications',
+                                onPressed: onNotifications,
+                                icon: const Icon(
+                                  Icons.notifications_none_outlined,
+                                ),
+                              )
+                            else
+                              const Tooltip(
+                                message: 'Notifications are not available yet',
+                                child: ExcludeSemantics(
+                                  child: Icon(
+                                    Icons.notifications_none_outlined,
+                                  ),
+                                ),
                               ),
-                            ),
                           ],
                         ),
                         const SizedBox(height: 28),

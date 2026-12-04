@@ -185,6 +185,7 @@ class BorrowerLoansTab extends StatelessWidget {
               child: ListTile(
                 title: Text(switch (activity.status) {
                   LoanActivityStatus.active => 'Active synthetic loan',
+                  LoanActivityStatus.closed => 'Closed synthetic loan',
                   LoanActivityStatus.submitted => 'Submitted application',
                   LoanActivityStatus.cancelled => 'Canceled application',
                 }),
@@ -197,9 +198,8 @@ class BorrowerLoansTab extends StatelessWidget {
                     ? null
                     : const Icon(Icons.chevron_right),
                 onTap: switch (activity.status) {
-                  LoanActivityStatus.active => () => onLoan?.call(
-                    activity.loanId!,
-                  ),
+                  LoanActivityStatus.active || LoanActivityStatus.closed =>
+                    () => onLoan?.call(activity.loanId!),
                   LoanActivityStatus.submitted => () => onOpen(
                     activity.application,
                   ),
@@ -214,9 +214,16 @@ class BorrowerLoansTab extends StatelessWidget {
 }
 
 class BorrowerLoanDetail extends StatefulWidget {
-  const BorrowerLoanDetail({required this.load, super.key});
+  const BorrowerLoanDetail({
+    required this.load,
+    this.onPay,
+    this.onPaymentResult,
+    super.key,
+  });
 
   final Future<ServicedLoan?> Function() load;
+  final Future<void> Function(ServicedLoan)? onPay;
+  final Future<void> Function(String)? onPaymentResult;
 
   @override
   State<BorrowerLoanDetail> createState() => _BorrowerLoanDetailState();
@@ -225,10 +232,19 @@ class BorrowerLoanDetail extends StatefulWidget {
 class _BorrowerLoanDetailState extends State<BorrowerLoanDetail> {
   late Future<ServicedLoan?> _detail = widget.load();
 
+  Future<void> _open(Future<void> Function() navigate) async {
+    await navigate();
+    if (!mounted) return;
+    final detail = widget.load();
+    setState(() {
+      _detail = detail;
+    });
+  }
+
   @override
   Widget build(BuildContext context) => BorrowerPage(
     title: 'Repayment schedule',
-    description: 'Active synthetic loan. No funds were sent.',
+    description: 'Synthetic loan schedule',
     referenceHeader: true,
     child: FutureBuilder<ServicedLoan?>(
       future: _detail,
@@ -248,7 +264,7 @@ class _BorrowerLoanDetailState extends State<BorrowerLoanDetail> {
             },
           );
         }
-        final first = loan.schedule.first;
+        final first = loan.nextInstallment;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -263,23 +279,46 @@ class _BorrowerLoanDetailState extends State<BorrowerLoanDetail> {
                     'Remaining repayment',
                     formatLoanAmount(loan.remainingRepaymentPaise),
                   ),
-                  BorrowerDetailRow(
-                    'First unpaid EMI',
-                    formatLoanAmount(first.amountPaise),
-                  ),
-                  BorrowerDetailRow(
-                    'Due date',
-                    formatBorrowerDate(first.dueDate),
-                  ),
+                  if (first != null)
+                    BorrowerDetailRow(
+                      'First unpaid EMI',
+                      formatLoanAmount(first.amountPaise),
+                    ),
+                  if (first != null)
+                    BorrowerDetailRow(
+                      'Due date',
+                      formatBorrowerDate(first.dueDate),
+                    ),
                   BorrowerDetailRow(
                     'Installments paid',
-                    '0 of ${loan.schedule.length}',
+                    '${loan.paidNumbers.length} of ${loan.schedule.length}',
                     divider: false,
                   ),
                 ],
               ),
             ),
             const SizedBox(height: 18),
+            if (loan.closed)
+              const BorrowerNotice('Loan closed. All installments are paid.')
+            else if (loan.pendingPaymentId case final pending?
+                when widget.onPaymentResult != null)
+              PrimaryButton(
+                title: 'View pending payment',
+                onPressed: () => _open(() => widget.onPaymentResult!(pending)),
+              )
+            else if (first != null && widget.onPay != null)
+              PrimaryButton(
+                title: 'Pay EMI',
+                onPressed: () => _open(() => widget.onPay!(loan)),
+              ),
+            if (loan.lastPaymentId case final latest?
+                when loan.pendingPaymentId == null &&
+                    widget.onPaymentResult != null)
+              SecondaryButton(
+                title: 'View latest payment',
+                onPressed: () => _open(() => widget.onPaymentResult!(latest)),
+              ),
+            const SizedBox(height: 12),
             BrandCard(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
               child: Column(
@@ -291,7 +330,11 @@ class _BorrowerLoanDetailState extends State<BorrowerLoanDetail> {
                       ),
                       subtitle: Text(
                         '${formatBorrowerDate(emi.dueDate)}\n'
-                        '${emi.dueDate.isBefore(loan.asOf) ? 'Past due' : 'Unpaid'}',
+                        '${loan.paidNumbers.contains(emi.number)
+                            ? 'Paid'
+                            : emi.dueDate.isBefore(loan.asOf)
+                            ? 'Past due'
+                            : 'Unpaid'}',
                       ),
                       children: [
                         BorrowerDetailRow(
@@ -309,7 +352,8 @@ class _BorrowerLoanDetailState extends State<BorrowerLoanDetail> {
               ),
             ),
             const SizedBox(height: 16),
-            const Text('EMI payments are unavailable in this preview.'),
+            if (widget.onPay == null)
+              const Text('EMI payments are unavailable in this preview.'),
           ],
         );
       },
@@ -330,6 +374,7 @@ class BorrowerProfileTab extends StatelessWidget {
     this.onUpdate,
     this.onVerification,
     this.onSignOut,
+    this.onDeleteAccount,
     super.key,
   });
 
@@ -344,6 +389,7 @@ class BorrowerProfileTab extends StatelessWidget {
   final VoidCallback? onUpdate;
   final VoidCallback? onVerification;
   final VoidCallback? onSignOut;
+  final VoidCallback? onDeleteAccount;
 
   @override
   Widget build(BuildContext context) {
@@ -441,6 +487,14 @@ class BorrowerProfileTab extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           TextButton(onPressed: onSignOut, child: const Text('Sign out')),
+          if (onDeleteAccount != null)
+            TextButton(
+              onPressed: onDeleteAccount,
+              style: TextButton.styleFrom(
+                foregroundColor: ThemeConfig.errorRed,
+              ),
+              child: const Text('Delete account'),
+            ),
         ],
       ),
     );

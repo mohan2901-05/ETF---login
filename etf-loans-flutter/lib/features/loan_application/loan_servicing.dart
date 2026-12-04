@@ -1,7 +1,7 @@
 import 'package:etf_loans/features/loan_application/loan_acceptance.dart';
 import 'package:etf_loans/features/loan_application/loan_quote.dart';
 
-enum LoanActivityStatus { submitted, active, cancelled }
+enum LoanActivityStatus { submitted, active, cancelled, closed }
 
 class LoanActivity {
   LoanActivity.fromJson(Map<String, dynamic> json)
@@ -49,6 +49,15 @@ class ServicedLoan {
       applicationId = json['applicationId'] as String,
       outstandingPrincipalPaise = json['outstandingPrincipalPaise'] as int,
       remainingRepaymentPaise = json['remainingRepaymentPaise'] as int,
+      pendingPaymentId = json['pendingPaymentId'] as String?,
+      lastPaymentId = json['lastPaymentId'] as String?,
+      closed = json['closed'] == true,
+      paidNumbers = Set.unmodifiable(
+        (json['schedule'] as List)
+            .cast<Map<String, dynamic>>()
+            .where((row) => row['paid'] == true)
+            .map((row) => row['number'] as int),
+      ),
       schedule = List.unmodifiable(
         (json['schedule'] as List).map((item) {
           final row = item as Map<String, dynamic>;
@@ -70,6 +79,13 @@ class ServicedLoan {
   final int outstandingPrincipalPaise;
   final int remainingRepaymentPaise;
   final List<LoanInstallment> schedule;
+  final Set<int> paidNumbers;
+  final String? pendingPaymentId;
+  final String? lastPaymentId;
+  final bool closed;
+
+  LoanInstallment? get nextInstallment =>
+      schedule.where((emi) => !paidNumbers.contains(emi.number)).firstOrNull;
 }
 
 abstract interface class LoanServicingService {

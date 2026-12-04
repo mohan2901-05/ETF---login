@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -17,6 +18,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -40,6 +42,8 @@ public class LoanAcceptanceService {
     private final LoanAcceptanceRepository acceptance;
     @Value("${etf.loan-servicing.synthetic-enabled:false}")
     private boolean servicing;
+    @Value("${etf.payments.synthetic-enabled:false}")
+    private boolean payments;
 
     public LoanAcceptanceService(BorrowerProfileRepository profiles, LoanQuotationRepository quotations,
                                  LoanQuotationService loans, BorrowerVerificationService verification,
@@ -53,7 +57,8 @@ public class LoanAcceptanceService {
 
     @PostConstruct
     void requireIsolatedDatabase() {
-        acceptance.requireIsolatedDatabase(servicing);
+        if (payments) acceptance.requirePaymentsDatabase();
+        else acceptance.requireIsolatedDatabase(servicing);
     }
 
     public Documents documents(UUID owner, UUID quoteId) {
@@ -117,7 +122,16 @@ public class LoanAcceptanceService {
         var result = new Application(UUID.randomUUID(), quoteId, quote.principalPaise(), quote.months(),
                 "submitted", submittedAt);
         acceptance.insertApplication(owner, key, fingerprint, artifact.version(), result);
-        if (servicing) acceptance.reserve(owner, result.reference());
+        if (servicing) {
+            try {
+                acceptance.reserve(owner, result.reference());
+            } catch (DataAccessException failure) {
+                if (failure.getMostSpecificCause() instanceof SQLException cause && "P0001".equals(cause.getSQLState())) {
+                    throw conflict("Cancel the open deletion request before submitting a new application.");
+                }
+                throw failure;
+            }
+        }
         return result;
     }
 

@@ -2,31 +2,76 @@ import com.etfloans.backend.dto.LoanQuotationDtos.Quote;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.time.LocalDate;
 import java.util.UUID;
 
 class OperateBe07 {
-    private static final String URL = "jdbc:postgresql://127.0.0.1:55438/etf_be07";
     private static final JsonMapper JSON = JsonMapper.builder().addModule(new JavaTimeModule()).build();
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 1 && args[0].equals("--be08-rehearsal-batch")) {
+            var input = new BufferedReader(new InputStreamReader(System.in));
+            for (String line; (line = input.readLine()) != null; ) {
+                try {
+                    System.out.println("OK " + operate(("--be08-rehearsal " + line).split(" ")));
+                } catch (Exception error) {
+                    System.out.println("ERROR " + error.getMessage().replaceAll("[\\r\\n]+", " "));
+                }
+            }
+            return;
+        }
+        System.out.println(operate(args));
+    }
+
+    private static String operate(String[] args) throws Exception {
+        boolean rehearsal = args.length > 0 && args[0].equals("--be08-rehearsal");
+        boolean persistent = args.length > 0 && args[0].equals("--be08");
+        if (rehearsal || persistent) args = java.util.Arrays.copyOfRange(args, 1, args.length);
+        String database = rehearsal ? "etf_be08_rehearsal" : persistent ? "etf_borrower_dev" : "etf_be07";
+        String role = rehearsal || persistent ? "borrower_dev_operator" : "be07_operator";
+        int port = rehearsal || persistent ? 55439 : 55438;
         boolean activate = args.length == 3 && args[0].equals("activate");
         boolean cancel = args.length == 4 && args[0].equals("cancel")
                 && (args[3].equals("operator_cancelled") || args[3].equals("missed_first_due_date"));
-        if (!activate && !cancel) throw new IllegalArgumentException("Use activate <owner> <application> or cancel <owner> <application> <reason>.");
+        boolean resolve = (rehearsal || persistent) && args.length == 4 && args[0].equals("resolve")
+                && (args[3].equals("succeeded") || args[3].equals("failed"));
+        if (!activate && !cancel && !resolve) {
+            throw new IllegalArgumentException("Use activate <borrower> <application>, cancel <borrower> <application> <reason>, or BE-08 resolve <borrower> <payment> <outcome>.");
+        }
         UUID owner = UUID.fromString(args[1]);
         UUID application = UUID.fromString(args[2]);
         String password = System.getenv("BE07_OPERATOR_PASSWORD");
         if (password == null || password.isBlank()) throw new IllegalStateException("QA operator credential is required.");
-        try (var db = DriverManager.getConnection(URL, "be07_operator", password)) {
+        String url = "jdbc:postgresql://127.0.0.1:" + port + "/" + database
+                + (rehearsal || persistent ? "?sslmode=disable&connectTimeout=4" : "");
+        try (var db = DriverManager.getConnection(url, role, password)) {
             db.setAutoCommit(false);
-            try (var check = db.createStatement().executeQuery("""
-                    select current_database() = 'etf_be07' and session_user = 'be07_operator'
-                       and inet_server_addr() = '127.0.0.1'::inet and inet_server_port() = 55438
+            try (var scope = db.prepareStatement("""
+                    select current_database() = ? and session_user = ?
+                       and inet_server_addr() = '127.0.0.1'::inet and inet_server_port() = ?
                     """)) {
-                if (!check.next() || !check.getBoolean(1)) throw new IllegalStateException("Unexpected operator database scope.");
+                scope.setString(1, database);
+                scope.setString(2, role);
+                scope.setInt(3, port);
+                try (var check = scope.executeQuery()) {
+                    if (!check.next() || !check.getBoolean(1)) throw new IllegalStateException("Unexpected operator database scope.");
+                }
+            }
+            if (resolve) {
+                try (var query = db.prepareStatement("select public.be08_resolve_payment(?, ?, ?)")) {
+                    query.setObject(1, owner);
+                    query.setObject(2, application);
+                    query.setString(3, args[3]);
+                    try (var result = query.executeQuery()) {
+                        if (!result.next()) throw new IllegalStateException("Payment was not resolved.");
+                        db.commit();
+                    }
+                }
+                return "Synthetic payment resolved: " + application;
             }
             try (var lock = db.prepareStatement("select pg_advisory_xact_lock(hashtextextended('etf-servicing:' || ?::text, 0))")) {
                 lock.setObject(1, application);
@@ -36,7 +81,7 @@ class OperateBe07 {
                 String result = activate ? "Active synthetic loan " + activate(db, owner, application)
                         : "Synthetic cancellation recorded at " + cancel(db, owner, application, args[3]);
                 db.commit();
-                System.out.println(result);
+                return result;
             } catch (Exception failure) {
                 db.rollback();
                 throw failure;

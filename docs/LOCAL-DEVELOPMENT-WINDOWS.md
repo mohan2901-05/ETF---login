@@ -51,7 +51,7 @@ The workspace also supplies VS Code-format tasks under `.vscode/tasks.json`. Use
 
 ## Android APK build and device setup
 
-Use GitHub Actions on Ubuntu for APK builds. The **QA-04C ARM64 debug APK** workflow supports manual dispatch and the existing workflow-file push trigger. New BE-05 runs publish `ETF-Loans-BE05-arm64-debug` with the APK and SHA-256 file. QA-04 uses the archived BE-04 artifact. [Workflow](../.github/workflows/qa-04c-arm64-debug.yml) · [Accepted BE-04 run](https://github.com/mohan2901-05/ETF---login/actions/runs/45992861254)
+Use the **ETF Loans QA ARM64 debug APK** workflow on Ubuntu for signed QA builds. It publishes `ETF-Loans-QA-arm64-debug` with the APK, SHA-256 checksum and build metadata. See [QA Android signing](#qa-android-signing) for setup and dispatch. QA-04 and BE-05 retain their archived artifacts. [Workflow](../.github/workflows/qa-04c-arm64-debug.yml) · [Accepted BE-04 run](https://github.com/mohan2901-05/ETF---login/actions/runs/45992861254)
 
 The workflow uses the committed lockfile and pins Flutter 3.50.1, Temurin 17.0.19+10, AGP 9.1.1, Gradle 9.3.1, and NDK 28.2.13676358. It opts in to ARM64 filtering for the app and JNI modules and builds the normal borrower entry point with `API_BASE_URL=http://127.0.0.1:8080`. Its debug manifest enables HTTP to that loopback address.
 
@@ -147,9 +147,13 @@ node tools/qa05a-smoke.mjs
 
 Open `http://127.0.0.1:7365` in Chrome. Register a fresh synthetic mobile number. Use mock OTP `123456`, PAN `ZZZZZ0000Z`, INR 42,000 monthly income and INR 1,000 external EMI. The bank form displays its fixture. The smoke test creates its own synthetic account, checks the dashboard APIs and all five checklist statuses, and persists a six-month INR 10,000 quote. Browser camera and Android acceptance use the interactive UI. Logs are under `.local-dev/qa05a`.
 
-QA-05A verified the owner migration and scoped grants, all 45 previously interrupted PostgreSQL cases across targeted reruns, and 28 HTTP checks through the direct backend and proxy. Chrome loaded the isolated bundle. Interactive camera and Android acceptance are pending.
+QA-05A verified the owner migration and scoped grants, all 45 previously interrupted PostgreSQL cases across targeted reruns, and 28 HTTP checks through the direct backend and proxy. Chrome loaded the isolated bundle, and the user reported passing BE-05 manual Chrome functionality.
 
-## QA-02 functional inventory
+QA-05F closed BE-05 for local synthetic verification on 2 December 2026. The user confirmed that physical retesting of commit `40a4d2d` finished on POCO F4 `2786684b`. The user supplied no per-check outcomes or updated total. The signed APK was transferred to `/sdcard/Download/ETF-Loans-BE05E.apk`, and its SHA-256 and ADB connection from `8080` to QA backend `8085` were verified. [Actions run](https://github.com/mohan2901-05/ETF---login/actions/runs/46822445548) · [APK artifact](https://github.com/mohan2901-05/ETF---login/actions/runs/46822445548/artifacts/15576133013)
+
+Use the V5 demo and V6 acceptance launchers with their respective databases and ports. Pending technical debt includes consistent QA signing, approved production OTP, PAN, credit eligibility, face identity verification, hosted DigiLocker, bank verification, and production pricing/APR. The QA-05E signing certificate differed from the installed build. A dedicated QA signing key managed outside Git requires approval. BE-06 starts with approved versioned disclosures and a server-side acceptance contract for current quotes, verification evidence, and consent.
+
+## QA-02 functional inventory at that checkpoint
 
 The normal app and the debug preview have separate entry points. To open the debug preview, use the Chrome launch command with `--web-port=7358 -t tool/borrower_preview.dart`. The preview uses in-memory fixtures and does not connect to the backend.
 
@@ -181,4 +185,71 @@ DEV-01 and DEV-01A backend automation passed live verification. Two start/stop c
 
 DEV-01B's CMD quoting fix passed the Flutter compile task on the diagnostic run. Later Windows attempts still encountered an access violation (`0xC0000005`) or a stalled launcher.
 
-QA-04 is closed for the implemented BE-01 through BE-04A scope. GitHub Actions built and verified the ARM64 debug APK from commit `f3a7eba` in run `45992861254`. The transferred APK matched its SHA-256 on POCO F4 serial `2786684b`. The user reported successful installation and **15 of 15** manual acceptance checks. Consistent development signing, two pre-existing eligibility widget failures, and the remaining KYC and loan acceptance integrations are pending. [Acceptance record](ETF_Loans_Master_Plan.md#21-qa-04-physical-android-acceptance)
+QA-04 closed the implemented BE-01 through BE-04A scope. GitHub Actions built and verified the ARM64 debug APK from commit `f3a7eba` in run `45992861254`. The transferred APK matched its SHA-256 on POCO F4 serial `2786684b`. The user reported successful installation and **15 of 15** manual acceptance checks at that checkpoint. [Acceptance record](ETF_Loans_Master_Plan.md#21-qa-04-physical-android-acceptance)
+### BE-08 borrower payments
+
+Run from the repository root. The persistent database uses PostgreSQL on `127.0.0.1:55439`. The launcher uses API port 8089 and web port 7369. Runtime Flyway stays disabled. Existing QA-05A, QA-06A and QA-07A launchers keep their original targets.
+
+| Operation | Command |
+| --- | --- |
+| Protected V8 backup and disposable owner migration | `./tools/be08-db.ps1 -Action Rehearse` |
+| Build and start the disposable app with lifecycle and Chrome checks | `./start-be08.ps1 -Rehearsal -Build -Verify -Chrome` |
+| Run authenticated lifecycle checks against the disposable API | `./start-be08.ps1 -Rehearsal -ApiOnly -Verify` |
+| Stop tracked BE-08 Java and web processes before changing targets | `./start-be08.ps1 -Stop` |
+| Promote validated V9 as owner | `./tools/be08-db.ps1 -Action Promote` |
+| Start the migrated persistent app | `./start-be08.ps1` |
+| Resolve a disposable pending payment | `./tools/be08-db.ps1 -Action Resolve -Rehearsal -Borrower <uuid> -Payment <uuid> -Outcome succeeded` |
+
+The rehearsal starts from the protected V8 baseline and uses fresh synthetic borrower and foreign-account fixtures. Its accepted six-month ₹50,000 quote has a ₹9,335 final installment. The API suite covers replay, provider simulation, concurrent settlement, concurrent new application, and a deletion request competing with reservation creation. Promotion requires the verified backup, unchanged V8 records, reviewed SQL hashes and a successful authenticated rehearsal.
+
+BE-08 passed 131 rehearsal HTTP checks. Persistent V9 was applied as owner and validated against the protected V8 backup on 3 December 2026. If a connection fails after Flyway has committed V9, `./tools/be08-db.ps1 -Action Promote -ResumePromotion` verifies the original rehearsal evidence, validates V9, applies the approved grants and rechecks the baseline records.
+
+Ten focused Flutter tests passed across the inbox, dashboard and payment-page runs. The JavaScript bundle built successfully and the rehearsal proxy served it. Chrome loaded the authenticated app, but the full capture run remains open after Windows interrupted the operator process.
+
+Activate a synthetic submission with `./tools/be08-db.ps1 -Action Activate -Borrower <uuid> -Application <uuid>`. Use `Cancel` with the same arguments for a still-submitted application. Add `-Rehearsal` to target the disposable restore. The payment resolve command supports `succeeded` and `failed`.
+
+### QA-08C maintenance
+
+Run the following in local PowerShell under the Windows account that owns `.local-dev/persistent-dev`.
+
+```powershell
+./start-be08.ps1 -Stop
+./tools/qa08c-credentials.ps1 -Action Rotate
+./tools/qa08c-credentials.ps1 -Action Health
+./start-be08.ps1
+```
+
+`Rotate` stages unique random passwords as DPAPI-protected SecureStrings, changes the three passwords in one transaction, checks role attributes and access, then atomically updates `persistent-dev.clixml`. The database launchers read that file at startup. The `owner` credential authenticates as `borrower_dev_admin` and assumes the non-login `borrower_dev_owner`. Runtime and operator authenticate directly. No borrower password or OTP is rotated by this procedure.
+
+Retrieve a credential as a local `PSCredential` object or open an authenticated psql shell without displaying the password.
+
+```powershell
+$credential = ./tools/qa08c-credentials.ps1 -Action Get -Role operator
+./tools/qa08c-credentials.ps1 -Action Connect -Role operator
+```
+
+Choose `owner`, `runtime`, or `operator` for either command. To finish after a connection interruption, keep the staged DPAPI file and run `./tools/qa08c-credentials.ps1 -Action Resume`. If both admin credentials are rejected, stop the tracked BE-08 app and run `./tools/qa08c-credentials.ps1 -Action Recover`, `./tools/be08-db.ps1 -Action Start`, then `./tools/qa08c-credentials.ps1 -Action Resume`. Recovery uses the existing data directory in single-user mode with statement logging suppressed.
+
+On 3 December 2026, the two reported EMIs both recorded immediate success. Each settled ₹5,000 principal and ₹600 interest, leaving ₹20,000 principal and ₹22,400 repayment outstanding across four EMIs. The payment form requires an explicit synthetic outcome. The PostgreSQL log shows Windows backend access violations (`0xC0000005`) and subprocess creation errors followed by automatic WAL recovery. The launcher uses synchronous I/O, 32 MB shared buffers, and a small reusable loopback connection pool. The exact faulting native module remains unverified.
+
+QA-08C verified the rotated runtime and operator credentials and admin-to-owner assumption. The disposable lifecycle passed 131 HTTP checks with the new credentials, including activation, pending resolution, unchanged balances for pending and failed attempts, and exactly-once settlement. Four focused Flutter payment tests passed.
+
+## QA Android signing
+
+The QA certificate is pinned in [qa-signing.sha256](../etf-loans-flutter/android/qa-signing.sha256). The RSA key lives in the PKCS#12 file `%LOCALAPPDATA%\ETF-Loans-Android-QA\borrower-qa.p12` under alias `etf-loans-qa`. Its shared store and key password is DPAPI-protected for the current Windows user in `signing-password.clixml` beside the keystore. The folder is restricted to that user. Back up the PKCS#12 and its password in organization-approved protected storage. A DPAPI file alone cannot recover the password on a different account or machine.
+
+The signing helper uses Windows PowerShell 5.1 and JDK 17's `keytool.exe`. From the repository root, run `./tools/android-qa-signing.ps1 -Action Verify` to check ACLs, the private-key entry and the pinned public fingerprint. Run `-Action Report` with the local Android toolchain and cached dependencies to inspect the Gradle signing variants without building. After build approval, `-Action Build` builds the local ARM64 debug APK. QA signing is opt-in and applies only to debug. Production signing remains a separate configuration.
+
+### GitHub Actions setup
+
+1. In **Settings → Environments**, create `android-qa` and restrict deployment branches to `feature/borrower-flutter-app`.
+2. With a GitHub CLI session authorized to manage this repository's environment secrets, run `./tools/android-qa-signing.ps1 -Action SetGitHubSecrets` on the key-owning machine. It sends `ETF_QA_STORE_PASSWORD` and `ETF_QA_KEYSTORE_BASE64` directly through stdin. The latter is the Base64 encoding of the entire PKCS#12 file. The alias and SHA-256 certificate fingerprint are public configuration. [GitHub CLI secret setup](https://cli.github.com/manual/gh_secret_set)
+3. When an APK build is authorized, use the workflow's **Run workflow** action on `feature/borrower-flutter-app` if the workflow is present on the default branch. While it exists only on the feature branch, include `[qa-apk]` in the head commit message of an approved push to that branch. A routine checkpoint push skips the build. [Workflow event requirements](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)
+
+### Install or update the QA APK
+
+Extract `ETF-Loans-QA-arm64-debug`. Compare `Get-FileHash ./ETF-Loans-QA.apk -Algorithm SHA256` with the artifact checksum. Run Android Build Tools' `apksigner verify --print-certs ./ETF-Loans-QA.apk` and compare its signer SHA-256 with the pinned fingerprint. Use the same package ID `com.example.etf_loans`, certificate, and an equal or higher version code for future updates. [Android APK signing verification](https://developer.android.com/tools/apksigner)
+
+On POCO F4 `2786684b`, an existing APK signed with an earlier debug certificate requires a one-time uninstall. This clears the app's local data and session. After confirming the device is ready, run `adb -s 2786684b uninstall com.example.etf_loans`, then install the QA APK with `adb -s 2786684b install ./ETF-Loans-QA.apk`. If the installed package already uses the pinned certificate, update in place with `adb -s 2786684b install -r ./ETF-Loans-QA.apk`.
+
+For future BE-08 device QA, start the approved backend with `./start-be08.ps1 -ApiOnly` and map the APK's loopback endpoint with `adb -s 2786684b reverse tcp:8080 tcp:8089`. Sign in again after a fresh install.

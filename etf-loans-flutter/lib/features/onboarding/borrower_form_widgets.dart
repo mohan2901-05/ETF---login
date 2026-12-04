@@ -5,18 +5,20 @@ import 'package:etf_loans/theme/theme_config.dart';
 class BorrowerPage extends StatelessWidget {
   const BorrowerPage({
     required this.title,
-    required this.description,
+    this.description,
     required this.child,
     this.submitting = false,
     this.referenceHeader = false,
+    this.bottomNavigationBar,
     super.key,
   });
 
   final String title;
-  final String description;
+  final String? description;
   final Widget child;
   final bool submitting;
   final bool referenceHeader;
+  final Widget? bottomNavigationBar;
 
   @override
   Widget build(BuildContext context) {
@@ -24,6 +26,7 @@ class BorrowerPage extends StatelessWidget {
     return PopScope(
       canPop: !submitting,
       child: Scaffold(
+        bottomNavigationBar: bottomNavigationBar,
         appBar: referenceHeader
             ? AppBar(
                 automaticallyImplyLeading: false,
@@ -84,8 +87,10 @@ class BorrowerPage extends StatelessWidget {
                         header: true,
                         child: Text(title, style: typography.titleLarge),
                       ),
-                      const SizedBox(height: 8),
-                      Text(description, style: typography.bodyMedium),
+                      if (description case final description?) ...[
+                        const SizedBox(height: 8),
+                        Text(description, style: typography.bodyMedium),
+                      ],
                       const SizedBox(height: 24),
                       child,
                     ],

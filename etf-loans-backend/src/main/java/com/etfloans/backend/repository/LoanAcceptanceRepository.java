@@ -46,6 +46,21 @@ public class LoanAcceptanceRepository {
         if (!isolated) throw new IllegalStateException("Synthetic acceptance requires its isolated QA database");
     }
 
+    public void requirePaymentsDatabase() {
+        boolean isolated = jdbc.sql("""
+                select current_database() in ('etf_borrower_dev', 'etf_be08_rehearsal')
+                    and current_user = 'borrower_dev_runtime'
+                    and inet_server_addr() = '127.0.0.1'::inet and inet_server_port() = 55439
+                    and not exists (
+                        select from unnest(array['loan_quote_documents','loan_applications','loan_reservations',
+                            'synthetic_loans','loan_installments','synthetic_loan_cancellations','synthetic_payment_attempts',
+                            'synthetic_loan_closures','borrower_notifications','account_deletion_requests']) as required(name)
+                        where to_regclass('public.' || required.name) is null
+                    )
+                """).query(Boolean.class).single();
+        if (!isolated) throw new IllegalStateException("Synthetic payments require the approved V9 database");
+    }
+
     public boolean hasReservation(UUID owner) {
         return jdbc.sql("select exists(select 1 from loan_reservations where profile_id = ?)")
                 .param(owner).query(Boolean.class).single();

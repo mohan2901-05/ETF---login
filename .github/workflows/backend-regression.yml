@@ -1,0 +1,69 @@
+name: Backend regression
+
+on: [pull_request, push, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: etf-loans-backend
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: etf_ci
+          POSTGRES_PASSWORD: etf_ci_disposable
+        ports:
+          - 55449:5432
+        options: >-
+          --health-cmd "pg_isready -U etf_ci"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Run in-memory backend regression
+        run: mvn -B test
+      - name: Run isolated PostgreSQL regression
+        env:
+          PGPASSWORD: etf_ci_disposable
+          SPRING_DATASOURCE_URL: jdbc:postgresql://127.0.0.1:55449/etf_phase02_suite
+          SPRING_DATASOURCE_USERNAME: etf_ci
+          SPRING_DATASOURCE_PASSWORD: etf_ci_disposable
+          SPRING_DATASOURCE_DRIVER_CLASS_NAME: org.postgresql.Driver
+          SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT: org.hibernate.dialect.PostgreSQLDialect
+          SPRING_JPA_HIBERNATE_DDL_AUTO: validate
+          SPRING_FLYWAY_ENABLED: 'true'
+          SPRING_FLYWAY_LOCATIONS: classpath:db/migration,classpath:db/borrower-local
+          ETF_PHASE02_POSTGRES: 'true'
+          ETF_BE01_MIGRATION_URL: jdbc:postgresql://127.0.0.1:55449/etf_be01_migration
+          ETF_BE03_MIGRATION_URL: jdbc:postgresql://127.0.0.1:55449/etf_be03_migration
+          ETF_BE09_POSTGRES_URL: jdbc:postgresql://127.0.0.1:55449/etf_be09_suite
+        run: |
+          for db in etf_phase02_suite etf_phase02_migration etf_be01_migration etf_be03_migration etf_be09_suite; do
+            createdb -h 127.0.0.1 -p 55449 -U etf_ci "$db"
+          done
+          mvn -B clean verify
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as xml
+
+          reports = {p.stem: xml.parse(p).getroot() for p in Path('target/surefire-reports').glob('TEST-*.xml')}
+          for suite in ('OtpFlowTests', 'V9PostgresIntegrityTests'):
+              report = reports[f'TEST-com.etfloans.backend.{suite}']
+              if int(report.attrib['tests']) == 0:
+                  raise SystemExit(f'{suite} ran zero tests')
+          skipped = [name for name, report in reports.items() if int(report.attrib['skipped'])]
+          if skipped:
+              raise SystemExit(f'PostgreSQL regressions skipped: {skipped}')
+          PY

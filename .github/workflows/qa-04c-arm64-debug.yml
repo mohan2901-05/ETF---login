@@ -1,0 +1,192 @@
+name: ETF Loans QA ARM64 debug APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/borrower-flutter-app
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      github.ref == 'refs/heads/feature/borrower-flutter-app' &&
+      (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[qa-apk]'))
+    environment: android-qa
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: etf-loans-flutter
+    env:
+      FLUTTER_VERSION: '3.50.1'
+      FLUTTER_REVISION: ae9b586f34a8443573f82ef57c3bf914a908cbf7
+      ANDROID_CMDLINE_TOOLS: '23.0'
+      ANDROID_BUILD_TOOLS: '36.0.0'
+      ANDROID_NDK: '28.2.13676358'
+      ANDROID_CMAKE: '3.22.1'
+      APK_NAME: ETF-Loans-QA
+      QA_DEFINES: tool/qa_android_defines.json
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
+        with:
+          distribution: temurin
+          java-version: '17.0.19+10'
+
+      - name: Provision Android tools
+        run: |
+          sdk_root="$ANDROID_HOME"
+          bootstrap="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          "$bootstrap" --licenses < <(yes)
+          "$bootstrap" "cmdline-tools;$ANDROID_CMDLINE_TOOLS"
+          "$sdk_root/cmdline-tools/$ANDROID_CMDLINE_TOOLS/bin/sdkmanager" \
+            "platforms;android-35" "platforms;android-36" \
+            "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK" "cmake;$ANDROID_CMAKE"
+          cat > android/local.properties <<EOF
+          sdk.dir=$sdk_root
+          flutter.sdk=$RUNNER_TEMP/flutter
+          cmake.dir=$sdk_root/cmake/$ANDROID_CMAKE
+          EOF
+
+      - name: Provision Flutter and resolve locked dependencies
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" \
+            https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_REVISION"
+          "$RUNNER_TEMP/flutter/bin/flutter" --disable-analytics
+          "$RUNNER_TEMP/flutter/bin/flutter" precache --android
+          "$RUNNER_TEMP/flutter/bin/flutter" pub get --enforce-lockfile
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Run Flutter regression tests
+        run: flutter test --no-pub --concurrency=1 --reporter expanded
+
+      - name: Test the Android QA feature configuration
+        run: |
+          flutter test --no-pub --concurrency=1 --reporter expanded \
+            --dart-define-from-file="$QA_DEFINES" tool/qa_android_config_test.dart
+
+      - name: Build borrower debug APK
+        env:
+          ETF_QA_SIGNING: 'true'
+          ETF_QA_KEYSTORE_BASE64: ${{ secrets.ETF_QA_KEYSTORE_BASE64 }}
+          ETF_QA_STORE_PASSWORD: ${{ secrets.ETF_QA_STORE_PASSWORD }}
+          ORG_GRADLE_PROJECT_etfArm64Only: 'true'
+          GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx3g -Dorg.gradle.workers.max=2'
+        run: |
+          test -n "$ETF_QA_KEYSTORE_BASE64" && test -n "$ETF_QA_STORE_PASSWORD" || {
+            echo "::error::Configure the Android QA signing secrets in the android-qa environment."
+            exit 1
+          }
+          export ETF_QA_KEYSTORE
+          ETF_QA_KEYSTORE="$(mktemp "$RUNNER_TEMP/etf-qa.XXXXXX")"
+          trap 'rm -f -- "$ETF_QA_KEYSTORE"' EXIT
+          printf '%s' "$ETF_QA_KEYSTORE_BASE64" | base64 --decode > "$ETF_QA_KEYSTORE"
+          unset ETF_QA_KEYSTORE_BASE64
+
+          # Flutter 3.50.1 requires at least AGP 9.1.1 and Gradle 9.3.1.
+          # Flutter supplies the launcher for the checked-in Gradle wrapper configuration.
+          export GRADLE_USER_HOME="$RUNNER_TEMP/be05-gradle"
+          mkdir -p "$GRADLE_USER_HOME/init.d"
+          # The runner may be rate-limited by Maven Central. Use its Google-hosted mirror.
+          cat > "$GRADLE_USER_HOME/init.d/flutter-kotlin.init.gradle" <<'GRADLE'
+          def central = 'https://repo.maven.apache.org/maven2'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def mirrorCentral = { repository ->
+              if (repository instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository &&
+                      repository.url.toString().replaceAll('/+$', '') == central) {
+                  repository.url = URI.create(mirror)
+              }
+          }
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories.all(mirrorCentral)
+              settings.dependencyResolutionManagement.repositories.all(mirrorCentral)
+              def flutterGradle = new File(System.getenv('RUNNER_TEMP'), 'flutter/packages/flutter_tools/gradle')
+              if (settings.settingsDir.canonicalFile == flutterGradle.canonicalFile) {
+                  settings.pluginManagement.repositories {
+                      maven { url = URI.create(mirror) }
+                      gradlePluginPortal()
+                  }
+              }
+          }
+          gradle.beforeProject { project ->
+              project.repositories.all(mirrorCentral)
+              project.buildscript.repositories.all(mirrorCentral)
+          }
+          GRADLE
+          test ! -e build/app/outputs/flutter-apk/app-debug.apk
+          touch "$RUNNER_TEMP/apk-build-start"
+          flutter build apk --debug --no-pub --target-platform=android-arm64 \
+            --target=lib/main_qa_android.dart --dart-define-from-file="$QA_DEFINES"
+
+      - name: Verify APK and prepare delivery
+        run: |
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+          test "$apk" -nt "$RUNNER_TEMP/apk-build-start"
+          "$tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/apk-certs"
+          actual="$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]{64})$/\1/p' "$RUNNER_TEMP/apk-certs")"
+          expected="$(tr -d '\r\n' < android/qa-signing.sha256)"
+          test "$actual" = "$expected"
+          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/apk-badging"
+          grep -F "package: name='com.example.etf_loans'" "$RUNNER_TEMP/apk-badging"
+          grep -Fx 'application-debuggable' "$RUNNER_TEMP/apk-badging"
+          "$tools/aapt2" dump xmltree --file AndroidManifest.xml "$apk" > "$RUNNER_TEMP/apk-manifest"
+          grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/apk-manifest"
+          grep -F 'android.permission.CAMERA' "$RUNNER_TEMP/apk-manifest"
+          grep -F 'android:networkSecurityConfig' "$RUNNER_TEMP/apk-manifest"
+          "$tools/aapt2" dump xmltree --file res/xml/debug_network_security_config.xml "$apk" \
+            > "$RUNNER_TEMP/apk-network-config"
+          grep -F '127.0.0.1' "$RUNNER_TEMP/apk-network-config"
+          python3 - "$apk" > "$RUNNER_TEMP/apk-dart-config" <<'PY'
+          import sys
+          from zipfile import ZipFile
+
+          api_url = "http://127.0.0.1:8080"
+          features = "acceptance=true|servicing=true|payments=true|mockAuth=false"
+          compiled_config = f"ETF_QA_ANDROID:{api_url}|{features}"
+
+          with ZipFile(sys.argv[1]) as apk:
+              corrupt_entry = apk.testzip()
+              if corrupt_entry is not None:
+                  raise SystemExit(f"Corrupt APK entry: {corrupt_entry}")
+              if compiled_config.encode() not in apk.read("assets/flutter_assets/kernel_blob.bin"):
+                  raise SystemExit("Unexpected Android QA configuration in compiled Flutter bundle")
+              libraries = [name for name in apk.namelist() if name.startswith("lib/") and name.endswith(".so")]
+              required = {"lib/arm64-v8a/libflutter.so", "lib/arm64-v8a/libdartjni.so"}
+              if not required.issubset(libraries):
+                  raise SystemExit("Missing Flutter engine or Dart JNI library")
+              for library in libraries:
+                  with apk.open(library) as entry:
+                      header = entry.read(20)
+                  if (not library.startswith("lib/arm64-v8a/") or
+                          header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\xb7\x00"):
+                      raise SystemExit(f"Unexpected native library: {library}")
+          print(f"api_base_url={api_url}")
+          print("SYNTHETIC_LOAN_ACCEPTANCE=true")
+          print("SYNTHETIC_LOAN_SERVICING=true")
+          print("SYNTHETIC_PAYMENTS=true")
+          print("USE_MOCK_AUTH=false")
+          PY
+          cp "$apk" "$RUNNER_TEMP/$APK_NAME.apk"
+          cd "$RUNNER_TEMP"
+          sha256sum "$APK_NAME.apk" > "$APK_NAME.apk.sha256"
+          printf 'revision=%s\nsigner_sha256=%s\n' "$GITHUB_SHA" "$actual" > "$APK_NAME.build.txt"
+          cat apk-dart-config >> "$APK_NAME.build.txt"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ env.APK_NAME }}-arm64-debug
+          path: |
+            ${{ runner.temp }}/${{ env.APK_NAME }}.apk
+            ${{ runner.temp }}/${{ env.APK_NAME }}.apk.sha256
+            ${{ runner.temp }}/${{ env.APK_NAME }}.build.txt
+          if-no-files-found: error
+          compression-level: 0
